@@ -7,6 +7,7 @@ struct AppConfig: Codable {
     var segmentSilenceMs: Int?          // ms of no deltas before pushing a segment to history. Default: 1500.
     var sentenceFlushMs: Int?           // shorter quiet window applied once the buffer ends a sentence. Default: 700.
     var transcriptionModel: String?     // model for the source-language transcription session. Default: "gpt-realtime-whisper"
+    var transcriptionDelay: String?     // latency/accuracy tradeoff for gpt-realtime-whisper: minimal|low|medium|high|xhigh. Default: "low"
     var detectSourceLanguage: Bool?     // run a 3rd transcription session to label which side was originally spoken. Default: true
 
     init(apiKey: String,
@@ -15,6 +16,7 @@ struct AppConfig: Codable {
          segmentSilenceMs: Int? = nil,
          sentenceFlushMs: Int? = nil,
          transcriptionModel: String? = nil,
+         transcriptionDelay: String? = nil,
          detectSourceLanguage: Bool? = nil) {
         self.apiKey = apiKey
         self.model = model
@@ -22,6 +24,7 @@ struct AppConfig: Codable {
         self.segmentSilenceMs = segmentSilenceMs
         self.sentenceFlushMs = sentenceFlushMs
         self.transcriptionModel = transcriptionModel
+        self.transcriptionDelay = transcriptionDelay
         self.detectSourceLanguage = detectSourceLanguage
     }
 
@@ -81,6 +84,7 @@ struct AppConfig: Codable {
                         segmentSilenceMs: partial.segmentSilenceMs,
                         sentenceFlushMs: partial.sentenceFlushMs,
                         transcriptionModel: partial.transcriptionModel,
+                        transcriptionDelay: partial.transcriptionDelay,
                         detectSourceLanguage: partial.detectSourceLanguage
                     )
                     break
@@ -98,6 +102,7 @@ struct AppConfig: Codable {
                 segmentSilenceMs: json.segmentSilenceMs,
                 sentenceFlushMs: json.sentenceFlushMs,
                 transcriptionModel: json.transcriptionModel,
+                transcriptionDelay: json.transcriptionDelay,
                 detectSourceLanguage: json.detectSourceLanguage
             ), source: .keychain)
         }
@@ -135,6 +140,7 @@ struct AppConfig: Codable {
         var segmentSilenceMs: Int?
         var sentenceFlushMs: Int?
         var transcriptionModel: String?
+        var transcriptionDelay: String?
         var detectSourceLanguage: Bool?
     }
 
@@ -178,6 +184,7 @@ struct AppConfig: Codable {
     var resolvedSegmentSilenceMs: Int { segmentSilenceMs ?? 1500 }
     var resolvedSentenceFlushMs: Int { sentenceFlushMs ?? 700 }
     var resolvedTranscriptionModel: String { transcriptionModel ?? "gpt-realtime-whisper" }
+    var resolvedTranscriptionDelay: String { transcriptionDelay ?? "low" }
     var resolvedDetectSourceLanguage: Bool { detectSourceLanguage ?? true }
 }
 
@@ -192,6 +199,7 @@ enum SettingsStore {
         static let sentenceFlushMs    = "settings.sentenceFlushMs"
         static let detectSourceLanguage = "settings.detectSourceLanguage"
         static let transcriptionModel = "settings.transcriptionModel"
+        static let transcriptionDelay = "settings.transcriptionDelay"
     }
 
     static var segmentSilenceMs: Int? {
@@ -212,5 +220,10 @@ enum SettingsStore {
     static var transcriptionModel: String? {
         get { defaults.string(forKey: Key.transcriptionModel) }
         set { newValue.map { defaults.set($0, forKey: Key.transcriptionModel) } }
+    }
+
+    static var transcriptionDelay: String? {
+        get { defaults.string(forKey: Key.transcriptionDelay) }
+        set { newValue.map { defaults.set($0, forKey: Key.transcriptionDelay) } }
     }
 }

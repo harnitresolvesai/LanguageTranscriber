@@ -46,6 +46,11 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
 
     private let apiKey: String
     private let model: String
+    /// Latency/accuracy tradeoff for gpt-realtime-whisper (minimal|low|medium|high|xhigh).
+    /// Lower = earlier partial deltas, higher = more audio context before emitting text.
+    /// Only valid for gpt-realtime-whisper — the server rejects it for other models, and a
+    /// rejected field voids the ENTIRE session.update, so `configureSession` gates on model.
+    private let delay: String?
 
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
@@ -63,9 +68,10 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
     /// server is actually emitting so we can spot silent failures.
     var onAnyEvent:          ((String) -> Void)?
 
-    init(apiKey: String, model: String) {
+    init(apiKey: String, model: String, delay: String? = nil) {
         self.apiKey = apiKey
         self.model = model
+        self.delay = delay
         super.init()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
@@ -87,7 +93,7 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
             onState?(.failed("Invalid URL"))
             return
         }
-        DebugLog.log("transcription", "connect → \(url.absoluteString) (transcription model: \(model))")
+        DebugLog.log("transcription", "connect → \(url.absoluteString) (transcription model: \(model), delay: \(delay ?? "server default"))")
         var request = URLRequest(url: url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
@@ -162,6 +168,12 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
         // audio.input.transcription.model. Omit `language` → auto-detect source language.
         // turn_detection: null disables server VAD so it can't auto-commit out from under
         // us; we drive commits ourselves via the commit timer (the only committer).
+        var transcription: [String: Any] = ["model": model]
+        // `delay` is only valid for gpt-realtime-whisper; on any other model the server
+        // rejects it and thereby voids the whole session.update.
+        if model == "gpt-realtime-whisper", let delay {
+            transcription["delay"] = delay
+        }
         let payload: [String: Any] = [
             "type": "session.update",
             "session": [
@@ -172,9 +184,7 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
                             "type": "audio/pcm",
                             "rate": 24000
                         ],
-                        "transcription": [
-                            "model": model
-                        ],
+                        "transcription": transcription,
                         "turn_detection": NSNull()
                     ]
                 ]

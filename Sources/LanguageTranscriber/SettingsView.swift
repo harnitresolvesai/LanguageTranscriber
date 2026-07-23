@@ -94,62 +94,12 @@ struct SettingsView: View {
         .onAppear { apiKey = KeychainStore.loadAPIKey() ?? "" }
     }
 
-    // MARK: - Transcription & Timing
+    // MARK: - Source-language detection
 
     private var transcriptionAndTimingSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Transcription & Timing")
+            Text("Source-language detection")
                 .font(.headline)
-
-            // Segment silence — quiet window before a paragraph is committed.
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Segment silence")
-                        .font(.subheadline)
-                    Spacer()
-                    Text("\(vm.segmentSilenceMs) ms")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.segmentSilenceMs) },
-                        set: { vm.segmentSilenceMs = Int($0.rounded()) }
-                    ),
-                    in: 300...3000,
-                    step: 100
-                )
-                Text("Quiet window before a paragraph is committed to history.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Sentence-break window — shorter quiet window once a sentence ends.
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Sentence-break window")
-                        .font(.subheadline)
-                    Spacer()
-                    Text("\(vm.sentenceFlushMs) ms")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.sentenceFlushMs) },
-                        set: { vm.sentenceFlushMs = Int($0.rounded()) }
-                    ),
-                    in: 200...2000,
-                    step: 50
-                )
-                Text("Shorter quiet window used once the buffer ends a sentence. Both timing values apply live.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Divider().padding(.vertical, 2)
 
             // Detect source language — drives the green "originally spoken" highlight.
             Toggle(isOn: $vm.detectSourceLanguage) {
@@ -180,9 +130,10 @@ struct SettingsView: View {
                 .disabled(vm.isRunning || !vm.detectSourceLanguage)
             }
 
-            Text("Applies on next Start.")
+            Text("Applies on next Start. The timing sliders and the detection-speed picker live in the bar under the main window's toolbar.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

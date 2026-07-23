@@ -56,7 +56,11 @@ Loading order (first hit wins):
 | `apiKey` | — | Your OpenAI API key. Strongly prefer the Settings → Keychain path. |
 | `model` | `gpt-realtime-translate` | Realtime translation model. |
 | `otherLanguage` | `pt` | ISO 639-1 code for the non-English pane. |
-| `segmentSilenceMs` | `1500` | Ms of no deltas before the live buffer is pushed to history. |
+| `segmentSilenceMs` | `1500` | Ms of no deltas before the live buffer is pushed to history. Adjustable live from the bar under the toolbar. |
+| `sentenceFlushMs` | `700` | Shorter quiet window applied once the buffer ends a sentence. Adjustable live from the bar under the toolbar. |
+| `transcriptionModel` | `gpt-realtime-whisper` | Model for the source-language detection session. |
+| `transcriptionDelay` | `low` | Latency/accuracy tradeoff for `gpt-realtime-whisper` (`minimal`/`low`/`medium`/`high`/`xhigh`). Lower = earlier partial text, higher = better word accuracy. Shown as "Detection speed" in the UI. |
+| `detectSourceLanguage` | `true` | Run a third transcription session to highlight which side was originally spoken. |
 
 ## Run
 

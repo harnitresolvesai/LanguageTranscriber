@@ -2,5 +2,9 @@
     "apiKey": "sk-REPLACE_WITH_YOUR_OPENAI_API_KEY",
     "model": "gpt-realtime-translate",
     "otherLanguage": null,
-    "segmentSilenceMs": 1500
+    "segmentSilenceMs": 1500,
+    "sentenceFlushMs": 700,
+    "transcriptionModel": "gpt-realtime-whisper",
+    "transcriptionDelay": "low",
+    "detectSourceLanguage": true
 }

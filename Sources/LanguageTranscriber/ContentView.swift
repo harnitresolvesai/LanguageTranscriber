@@ -7,6 +7,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
+            settingsBar
             if !vm.configLoaded {
                 ConfigBanner(message: vm.configIssue ?? "")
             }
@@ -85,6 +86,96 @@ struct ContentView: View {
         .padding(.vertical, 12)
         .background(Color(NSColor.windowBackgroundColor))
         .overlay(Divider(), alignment: .bottom)
+    }
+
+    // MARK: - Settings bar
+    //
+    // Always-visible strip under the toolbar for the tuning knobs that used to hide in the
+    // Settings sheet. The two timing sliders apply LIVE (read in scheduleFlush()); the
+    // detection-speed picker is read at start(), so it applies on the next Start. All three
+    // values are low-churn (they change only on direct user interaction), so binding them
+    // here doesn't reintroduce the per-delta body re-evals the store split exists to prevent.
+
+    private var settingsBar: some View {
+        HStack(spacing: 14) {
+            timingSlider(label: "Paragraph break",
+                         value: $vm.segmentSilenceMs,
+                         range: 300...3000,
+                         step: 100,
+                         help: "Quiet window before the live text is committed to history as a paragraph. Applies live.")
+
+            Divider().frame(height: 26)
+
+            timingSlider(label: "Sentence break",
+                         value: $vm.sentenceFlushMs,
+                         range: 200...2000,
+                         step: 50,
+                         help: "Shorter quiet window used once the live text already ends a sentence. Applies live.")
+
+            Divider().frame(height: 26)
+
+            HStack(spacing: 6) {
+                Text("Detection speed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("", selection: $vm.transcriptionDelay) {
+                    ForEach(TranscriberViewModel.transcriptionDelayOptions, id: \.value) { option in
+                        Text(option.label).tag(option.value)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(vm.isRunning
+                          || !vm.detectSourceLanguage
+                          || vm.transcriptionModel != "gpt-realtime-whisper")
+            }
+            .help(detectionSpeedHelp)
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(Color(NSColor.windowBackgroundColor))
+        .overlay(Divider(), alignment: .bottom)
+    }
+
+    private var detectionSpeedHelp: String {
+        if !vm.detectSourceLanguage {
+            return "Source-language detection is off (enable it in Settings, ⌘,)."
+        }
+        if vm.transcriptionModel != "gpt-realtime-whisper" {
+            return "Detection speed is only supported by the gpt-realtime-whisper model (change the model in Settings, ⌘,)."
+        }
+        return "Latency/accuracy tradeoff for the source-language detection session — faster shows the green \"originally spoken\" highlight sooner; more accurate waits for more audio context. Applies on next Start."
+    }
+
+    private func timingSlider(label: String,
+                              value: Binding<Int>,
+                              range: ClosedRange<Double>,
+                              step: Double,
+                              help: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Slider(
+                value: Binding(
+                    get: { Double(value.wrappedValue) },
+                    set: { value.wrappedValue = Int($0.rounded()) }
+                ),
+                in: range,
+                step: step
+            )
+            .controlSize(.small)
+            .frame(width: 110)
+            Text("\(value.wrappedValue) ms")
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 52, alignment: .trailing)
+        }
+        .help(help)
     }
 
     // MARK: - Transcript area

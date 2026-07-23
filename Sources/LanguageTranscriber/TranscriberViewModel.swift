@@ -138,8 +138,8 @@ final class TranscriberViewModel: ObservableObject {
     // every change here writes straight back to UserDefaults via `didSet`.
     //
     // The two timing values are read LIVE in `scheduleFlush()`, so edits apply without
-    // restarting a session. `detectSourceLanguage` and `transcriptionModel` are read at
-    // `start()`, so they apply on the next Start.
+    // restarting a session. `detectSourceLanguage`, `transcriptionModel` and
+    // `transcriptionDelay` are read at `start()`, so they apply on the next Start.
 
     /// While true, didSet observers skip writing to UserDefaults. Set during the initial
     /// `applyEffectiveSettings()` so resolving the effective value (which may come from
@@ -158,6 +158,9 @@ final class TranscriberViewModel: ObservableObject {
     @Published var transcriptionModel: String = "gpt-realtime-whisper" {
         didSet { if !isApplyingEffectiveSettings { SettingsStore.transcriptionModel = transcriptionModel } }
     }
+    @Published var transcriptionDelay: String = "low" {
+        didSet { if !isApplyingEffectiveSettings { SettingsStore.transcriptionDelay = transcriptionDelay } }
+    }
 
     /// Available transcription models for the Settings picker (label, value).
     static let transcriptionModelOptions: [(label: String, value: String)] = [
@@ -165,6 +168,16 @@ final class TranscriberViewModel: ObservableObject {
         ("gpt-4o-transcribe", "gpt-4o-transcribe"),
         ("gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe"),
         ("whisper-1", "whisper-1")
+    ]
+
+    /// Latency/accuracy tradeoff levels for gpt-realtime-whisper (label, API value).
+    /// Lower = earlier partial text, higher = more audio context and better word accuracy.
+    static let transcriptionDelayOptions: [(label: String, value: String)] = [
+        ("Fastest", "minimal"),
+        ("Fast", "low"),
+        ("Balanced", "medium"),
+        ("Accurate", "high"),
+        ("Most accurate", "xhigh")
     ]
 
     // Diagnostics
@@ -280,6 +293,7 @@ final class TranscriberViewModel: ObservableObject {
         sentenceFlushMs    = SettingsStore.sentenceFlushMs    ?? config?.resolvedSentenceFlushMs    ?? 700
         detectSourceLanguage = SettingsStore.detectSourceLanguage ?? config?.resolvedDetectSourceLanguage ?? true
         transcriptionModel = SettingsStore.transcriptionModel ?? config?.resolvedTranscriptionModel ?? "gpt-realtime-whisper"
+        transcriptionDelay = SettingsStore.transcriptionDelay ?? config?.resolvedTranscriptionDelay ?? "low"
     }
 
     // MARK: - Lifecycle
@@ -327,7 +341,8 @@ final class TranscriberViewModel: ObservableObject {
             diagnostics.transcriptionCharsReceived = 0
 
             let tc = TranscriptionClient(apiKey: config.apiKey,
-                                         model: transcriptionModel)
+                                         model: transcriptionModel,
+                                         delay: transcriptionDelay)
             tc.onState = { [weak self] state in
                 Task { @MainActor [weak self] in
                     switch state {
