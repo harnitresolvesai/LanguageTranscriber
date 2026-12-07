@@ -3,14 +3,14 @@ import SwiftUI
 import Combine
 import NaturalLanguage
 
-/// The realtime sockets a session runs. Each reconnects independently.
+/// The realtime sockets a session runs. Each reconnects independently. The English stream
+/// also carries the source-language transcript (see `makeTranslationClient`).
 enum StreamKind: String {
-    case english, other, transcription
+    case english, other
     var label: String {
         switch self {
-        case .english:       return "English stream"
-        case .other:         return "translation stream"
-        case .transcription: return "language detection"
+        case .english: return "English stream"
+        case .other:   return "translation stream"
         }
     }
 }
@@ -90,7 +90,6 @@ final class DiagnosticsStore: ObservableObject {
     @Published var otherDeltasReceived: Int = 0
     @Published var eventCounts: [String: Int] = [:]
     @Published var transcriptionStatus: String = "off"
-    @Published var transcriptionEventCounts: [String: Int] = [:]
     @Published var transcriptionCharsReceived: Int = 0
 }
 
@@ -142,7 +141,20 @@ final class TranscriberViewModel: ObservableObject {
         if has != hasPairs { hasPairs = has }
     }
 
-    @Published var selectedOtherLanguage: String = "pt"
+    /// The non-English column. Changing it while running switches the live session (see
+    /// `switchSessionLanguage`).
+    @Published var selectedOtherLanguage: String = "pt" {
+        didSet {
+            if !isApplyingEffectiveSettings { SettingsStore.otherLanguage = selectedOtherLanguage }
+            if isRunning, selectedOtherLanguage != sessionOtherLanguage {
+                switchSessionLanguage(to: selectedOtherLanguage)
+            }
+        }
+    }
+
+    /// Set when the source transcript keeps coming back in a language that is neither
+    /// English nor the selected one. Drives the "Sounds like Spanish. Switch?" banner.
+    @Published var languageSuggestion: Language?
     let availableLanguages: [Language] = Languages.common
 
     // MARK: - User-editable settings (persisted to UserDefaults)
@@ -152,8 +164,8 @@ final class TranscriberViewModel: ObservableObject {
     // every change here writes straight back to UserDefaults via `didSet`.
     //
     // The two timing values are read LIVE in `scheduleFlush()`, so edits apply without
-    // restarting a session. `detectSourceLanguage`, `transcriptionModel` and
-    // `transcriptionDelay` are read at `start()`, so they apply on the next Start.
+    // restarting a session. `detectSourceLanguage` and `transcriptionModel` are read at
+    // `start()`, so they apply on the next Start.
 
     /// While true, didSet observers skip writing to UserDefaults. Set during the initial
     /// `applyEffectiveSettings()` so resolving the effective value (which may come from
@@ -172,9 +184,6 @@ final class TranscriberViewModel: ObservableObject {
     @Published var transcriptionModel: String = "gpt-realtime-whisper" {
         didSet { if !isApplyingEffectiveSettings { SettingsStore.transcriptionModel = transcriptionModel } }
     }
-    @Published var transcriptionDelay: String = "low" {
-        didSet { if !isApplyingEffectiveSettings { SettingsStore.transcriptionDelay = transcriptionDelay } }
-    }
 
     /// Available transcription models for the Settings picker (label, value).
     static let transcriptionModelOptions: [(label: String, value: String)] = [
@@ -182,16 +191,6 @@ final class TranscriberViewModel: ObservableObject {
         ("gpt-4o-transcribe", "gpt-4o-transcribe"),
         ("gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe"),
         ("whisper-1", "whisper-1")
-    ]
-
-    /// Latency/accuracy tradeoff levels for gpt-realtime-whisper (label, API value).
-    /// Lower = earlier partial text, higher = more audio context and better word accuracy.
-    static let transcriptionDelayOptions: [(label: String, value: String)] = [
-        ("Fastest", "minimal"),
-        ("Fast", "low"),
-        ("Balanced", "medium"),
-        ("Accurate", "high"),
-        ("Most accurate", "xhigh")
     ]
 
     // Diagnostics
@@ -210,7 +209,6 @@ final class TranscriberViewModel: ObservableObject {
     private var rawEnglishDeltasReceived: Int = 0
     private var rawOtherDeltasReceived: Int = 0
     private var rawEventCounts: [String: Int] = [:]
-    private var rawTranscriptionEventCounts: [String: Int] = [:]
     private var rawTranscriptionCharsReceived: Int = 0
 
     // The @Published diagnostic mirrors the status bar binds to now live on `diagnostics`
@@ -229,18 +227,23 @@ final class TranscriberViewModel: ObservableObject {
     private var englishClient: RealtimeClient?
     private var otherClient: RealtimeClient?
 
-    // Optional third session — transcription-only with auto language detection. Its output is
-    // never shown directly; we only use it to figure out which side of the pair the speaker
-    // actually used, then tag the pair so the UI can highlight that cell.
-    private var transcriptionClient: TranscriptionClient?
-    private var liveTranscription: String = ""
+    /// Source-language transcript for the current row, as timestamped deltas. It comes from
+    /// the English socket's input transcription, so it shares a clock with the translations:
+    /// it trails speech by ~0.3-0.5 s, ahead of the translations (~1.5-2 s). The timestamps
+    /// let `flushLive` hand the next utterance's opening words, which can arrive before this
+    /// row is saved, to the next row.
+    private struct SourceChunk { let at: Date; let text: String }
+    private var liveSource: [SourceChunk] = []
+    private var liveTranscription: String { liveSource.map(\.text).joined() }
     /// Raw translation text for the current row, as received. What the live pane shows
     /// (`liveText`) is derived from these plus the source transcript in `updateLiveDisplay()`.
     private var liveEnglishOut = ""
     private var liveOtherOut = ""
-    /// Transcript deltas received since the last "completed" event. The completed event
-    /// repeats the deltas' text, so it is only used when no deltas arrived for that chunk.
-    private var transcriptDeltasSinceFinal = 0
+    /// Mismatch detection (see `trackLanguageMismatch`): the third language seen in recent
+    /// rows, how many rows in a row it has won, and languages the user dismissed this session.
+    private var mismatchCode: String?
+    private var mismatchCount = 0
+    private var dismissedSuggestions: Set<String> = []
 
     private var mic: MicrophoneCapture?
     private var sysAudio: SystemAudioCapture?
@@ -249,6 +252,7 @@ final class TranscriberViewModel: ObservableObject {
     /// Fans captured audio out to the live sockets from the capture threads. Also owns the
     /// bytes-sent / last-audio counters, so audio callbacks never touch main-actor state.
     private let audioRouter = AudioRouter()
+    private var recorder: SessionRecorder?
 
     // Per-stream reconnect state (see "Session wiring").
     private var generation: [StreamKind: Int] = [:]
@@ -261,6 +265,8 @@ final class TranscriberViewModel: ObservableObject {
     private var sessionOtherLanguage = "pt"
 
     private var flushWork: DispatchWorkItem?
+    /// Fires `transcriptionResetQuietSec` after the last source delta (see handleSourceDelta).
+    private var transcriptionResetWork: DispatchWorkItem?
     private var lastFlushAt: Date?
 
     /// When the current live row's first and latest text arrived. Used for the row's
@@ -304,8 +310,6 @@ final class TranscriberViewModel: ObservableObject {
             configLoaded = true
             configIssue = nil
             apiKeySource = source
-            let initialCode = (cfg.otherLanguage?.isEmpty == false) ? cfg.otherLanguage! : "pt"
-            selectedOtherLanguage = initialCode
             applyEffectiveSettings(config: cfg)
 
         case .notFound(let searched, let parseErrors):
@@ -339,7 +343,9 @@ final class TranscriberViewModel: ObservableObject {
         sentenceFlushMs    = SettingsStore.sentenceFlushMs    ?? config?.resolvedSentenceFlushMs    ?? 700
         detectSourceLanguage = SettingsStore.detectSourceLanguage ?? config?.resolvedDetectSourceLanguage ?? true
         transcriptionModel = SettingsStore.transcriptionModel ?? config?.resolvedTranscriptionModel ?? "gpt-realtime-whisper"
-        transcriptionDelay = SettingsStore.transcriptionDelay ?? config?.resolvedTranscriptionDelay ?? "low"
+        // Last dropdown pick wins over config.json's otherLanguage, so the app reopens on it.
+        let configLanguage = config?.otherLanguage.flatMap { $0.isEmpty ? nil : $0 }
+        selectedOtherLanguage = SettingsStore.otherLanguage ?? configLanguage ?? "pt"
     }
 
     // MARK: - Lifecycle
@@ -368,14 +374,12 @@ final class TranscriberViewModel: ObservableObject {
         rawEnglishDeltasReceived = 0
         rawOtherDeltasReceived = 0
         rawEventCounts = [:]
-        rawTranscriptionEventCounts = [:]
         rawTranscriptionCharsReceived = 0
         diagnostics.audioBytesSent = 0
         diagnostics.lastAudioAt = nil
         diagnostics.englishDeltasReceived = 0
         diagnostics.otherDeltasReceived = 0
         diagnostics.eventCounts = [:]
-        diagnostics.transcriptionEventCounts = [:]
         diagnostics.transcriptionCharsReceived = 0
         diagnostics.transcriptionStatus = "off"
         startDiagnosticsTimer()
@@ -383,20 +387,22 @@ final class TranscriberViewModel: ObservableObject {
         let lang = selectedOtherLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
         sessionOtherLanguage = lang.isEmpty ? "pt" : lang
         cancelAllReconnects()
+        resetMismatch()
+        dismissedSuggestions = []
 
         sessionSource = selectedSource
         speakerMeter.reset()
+        recorder = SessionRecorder()
+        audioRouter.setRecorder(recorder)
+        recorder?.log(stream: "app", kind: "start",
+                      text: "source=\(selectedSource.rawValue) other=\(sessionOtherLanguage) mic=\(micPermission) screen=\(screenPermission)")
 
         isRunning = true
         setStatus("Connecting…", isError: false)
 
-        // Two translation sessions, plus the optional source-language transcription
-        // session whose only job is to tell us which language the speaker actually used.
+        // Two translation sessions. The English one also returns the source transcript.
         attach(.english, config: config)
         attach(.other, config: config)
-        if detectSourceLanguage {
-            attach(.transcription, config: config)
-        }
 
         switch selectedSource {
         case .microphone:
@@ -432,9 +438,15 @@ final class TranscriberViewModel: ObservableObject {
 
         // Detach from the audio path BEFORE tearing the sockets down (AudioRouter contract).
         audioRouter.removeAll()
-        englishClient?.disconnect();       englishClient = nil
-        otherClient?.disconnect();         otherClient = nil
-        transcriptionClient?.disconnect(); transcriptionClient = nil
+        englishClient?.disconnect(); englishClient = nil
+        otherClient?.disconnect();   otherClient = nil
+        languageSuggestion = nil
+        transcriptionResetWork?.cancel(); transcriptionResetWork = nil
+        audioRouter.setRecorder(nil)
+        let rec = recorder
+        recorder = nil
+        // Let the sockets' final flush land in the log first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { rec?.close() }
 
         // The translation sockets get ~0.4 s to flush their last deltas after
         // `session.close`, and their generation stays current so those deltas still land.
@@ -462,7 +474,6 @@ final class TranscriberViewModel: ObservableObject {
         transcript.pairs = []
         refreshHasPairs()
         resetLiveRow()
-        transcriptDeltasSinceFinal = 0
         flushWork?.cancel(); flushWork = nil
         lastFlushAt = nil
         liveStartedAt = nil
@@ -498,11 +509,6 @@ final class TranscriberViewModel: ObservableObject {
             otherClient = c
             c.connect()
             sink = c
-        case .transcription:
-            let c = makeTranscriptionClient(config: config, gen: gen)
-            transcriptionClient = c
-            c.connect()
-            sink = c
         }
         // Only after the socket exists (AudioRouter contract).
         audioRouter.setSink(sink, for: kind.rawValue)
@@ -515,16 +521,14 @@ final class TranscriberViewModel: ObservableObject {
         audioRouter.setSink(nil, for: kind.rawValue)
         connectedAt[kind] = nil
         switch kind {
-        case .english:       englishClient?.disconnect();       englishClient = nil
-        case .other:         otherClient?.disconnect();         otherClient = nil
-        case .transcription: transcriptionClient?.disconnect(); transcriptionClient = nil
+        case .english: englishClient?.disconnect(); englishClient = nil
+        case .other:   otherClient?.disconnect();   otherClient = nil
         }
     }
 
     /// A stream dropped while running. Reconnect it alone with exponential backoff; the
-    /// other streams and audio capture keep going. Too many consecutive failures on a
-    /// translation stream stops the session; on the transcription stream it just turns
-    /// source-language highlighting off.
+    /// other streams and audio capture keep going. Too many consecutive failures stops the
+    /// session.
     private func handleDrop(_ kind: StreamKind, reason: String) {
         guard isRunning, reconnectWork[kind] == nil else { return }
 
@@ -538,10 +542,6 @@ final class TranscriberViewModel: ObservableObject {
         let attempt = reconnectAttempts[kind, default: 0] + 1
         reconnectAttempts[kind] = attempt
         guard attempt <= Self.maxReconnectAttempts else {
-            if kind == .transcription {
-                diagnostics.transcriptionStatus = "failed: \(reason)"
-                return
-            }
             stop()
             setStatus("Connection lost (\(kind.label)): \(reason)", isError: true)
             return
@@ -550,11 +550,8 @@ final class TranscriberViewModel: ObservableObject {
         let delay = min(pow(2.0, Double(attempt - 1)), 16.0)   // 1, 2, 4, 8, 16, 16 s
         NSLog("[LanguageTranscriber] %{public}@ stream dropped (%{public}@); reconnect %d in %.0fs",
               kind.label, reason, attempt, delay)
-        if kind == .transcription {
-            diagnostics.transcriptionStatus = "reconnecting"
-        } else {
-            setStatus("Reconnecting \(kind.label)… (\(reason))", isError: true)
-        }
+        setStatus("Reconnecting \(kind.label)… (\(reason))", isError: true)
+        if kind == .english, detectSourceLanguage { diagnostics.transcriptionStatus = "reconnecting" }
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -576,10 +573,17 @@ final class TranscriberViewModel: ObservableObject {
 
     private func makeTranslationClient(config: AppConfig, kind: StreamKind,
                                        target: String, gen: Int) -> RealtimeClient {
+        let isEnglish = (kind == .english)
+        // The source transcript rides on the English socket: same audio, same clock as the
+        // translations, so it lines up with the rows. (A separate transcription socket
+        // arrived in late VAD chunks that missed their rows.)
+        let transcribe = isEnglish && detectSourceLanguage
         let c = RealtimeClient(apiKey: config.apiKey,
                                model: config.resolvedModel,
-                               targetLanguage: target)
-        let isEnglish = (kind == .english)
+                               targetLanguage: target,
+                               inputTranscriptionModel: transcribe ? transcriptionModel : nil)
+        c.recorder = recorder
+        c.recorderTag = isEnglish ? "en" : "other"
         c.onState = { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self, self.isCurrent(kind, gen) else { return }
@@ -590,6 +594,15 @@ final class TranscriberViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.isCurrent(kind, gen) else { return }
                 self.handleTargetDelta(delta, isEnglish: isEnglish)
+            }
+        }
+        if transcribe {
+            c.onSourceDelta = { [weak self] delta in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCurrent(kind, gen) else { return }
+                    self.rawTranscriptionCharsReceived &+= delta.count
+                    self.handleSourceDelta(delta)
+                }
             }
         }
         c.onError = { [weak self] err in
@@ -613,6 +626,9 @@ final class TranscriberViewModel: ObservableObject {
             break
         case .connected:
             connectedAt[kind] = Date()
+            if kind == .english {
+                diagnostics.transcriptionStatus = detectSourceLanguage ? "connected" : "off"
+            }
             // "Listening" once every translation stream is up and none is mid-reconnect.
             let up = [StreamKind.english, .other].allSatisfy {
                 connectedAt[$0] != nil && reconnectWork[$0] == nil
@@ -625,73 +641,6 @@ final class TranscriberViewModel: ObservableObject {
         case .failed(let msg):
             handleDrop(kind, reason: msg)
         }
-    }
-
-    private func makeTranscriptionClient(config: AppConfig, gen: Int) -> TranscriptionClient {
-        let kind = StreamKind.transcription
-        let tc = TranscriptionClient(apiKey: config.apiKey,
-                                     model: transcriptionModel,
-                                     delay: transcriptionDelay)
-        tc.onState = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, self.isCurrent(kind, gen) else { return }
-                switch state {
-                case .connecting:
-                    self.diagnostics.transcriptionStatus = "connecting"
-                case .connected:
-                    self.connectedAt[kind] = Date()
-                    self.diagnostics.transcriptionStatus = "connected"
-                case .disconnected:
-                    if self.isRunning {
-                        self.handleDrop(kind, reason: "closed by server")
-                    } else {
-                        self.diagnostics.transcriptionStatus = "off"
-                    }
-                case .failed(let m):
-                    if self.isRunning {
-                        self.handleDrop(kind, reason: m)
-                    } else {
-                        self.diagnostics.transcriptionStatus = "failed: \(m)"
-                    }
-                }
-            }
-        }
-        tc.onPartialTranscript = { [weak self] delta in
-            Task { @MainActor [weak self] in
-                guard let self, self.isCurrent(kind, gen) else { return }
-                self.rawTranscriptionCharsReceived &+= delta.count
-                self.transcriptDeltasSinceFinal += 1
-                self.handleTranscriptText(delta)
-            }
-        }
-        tc.onFinalTranscript = { [weak self] text in
-            Task { @MainActor [weak self] in
-                // Accumulator gets the final text too (covers the case where deltas
-                // dropped and the completed event is the first time we see anything).
-                guard let self, self.isCurrent(kind, gen) else { return }
-                if self.transcriptDeltasSinceFinal == 0 {
-                    self.rawTranscriptionCharsReceived &+= text.count
-                    self.handleTranscriptText(" " + text)
-                }
-                self.transcriptDeltasSinceFinal = 0
-            }
-        }
-        tc.onError = { [weak self] err in
-            // %{public}@ keeps the message readable in `log show`; the default %@
-            // gets redacted as <private> on macOS.
-            NSLog("[LanguageTranscriber] transcription error: %{public}@", err)
-            Task { @MainActor [weak self] in
-                guard let self, self.isRunning, self.isCurrent(kind, gen) else { return }
-                self.setStatus("Transcription: \(err)", isError: true)
-            }
-        }
-        tc.onAnyEvent = { [weak self] type in
-            Task { @MainActor [weak self] in
-                guard let self, self.isCurrent(kind, gen) else { return }
-                self.rawTranscriptionEventCounts[type, default: 0] += 1
-            }
-        }
-        return tc
     }
 
     // MARK: - Audio capture
@@ -782,16 +731,31 @@ final class TranscriberViewModel: ObservableObject {
         return ".!?…。！？।".contains(last)
     }
 
+    /// Source text that arrives later than this before the row's last translation delta
+    /// belongs to the next utterance. The row's own source trails its speech by ~0.4 s, while
+    /// its last translated words trail it by ~1 s, so its own source is always earlier.
+    private static let sourceCarryoverSec: TimeInterval = 0.3
+
+    /// If source text arrives with no translation at all (both streams silent), save it as a
+    /// row on its own after this long. Translations normally arrive within ~2 s and take over.
+    private static let sourceOnlyFlushMs = 3500
+
     private func flushLive() {
         let enOut = liveEnglishOut.trimmingCharacters(in: .whitespacesAndNewlines)
         let otherOut = liveOtherOut.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = liveTranscription.trimmingCharacters(in: .whitespacesAndNewlines)
-        let startedAt = liveStartedAt ?? Date()
+        let (ownSource, carry) = splitSource(cutoff: liveLastDeltaAt?.addingTimeInterval(-Self.sourceCarryoverSec))
+        let source = trimSource(ownSource)
+        let startedAt = liveStartedAt ?? liveSource.first?.at ?? Date()
         let lastDeltaAt = liveLastDeltaAt ?? startedAt
         liveStartedAt = nil
         liveLastDeltaAt = nil
-        defer { resetLiveRow() }
-        guard hasWords(enOut) || hasWords(otherOut) else { return }
+        defer {
+            resetLiveRow(keepingSource: carry)
+            if !carry.isEmpty { scheduleSourceOnlyFlush() }
+        }
+        guard hasWords(enOut) || hasWords(otherOut) || hasWords(source) else { return }
+        // Before any early return below: a third-language row can come out with empty cells.
+        trackLanguageMismatch(source)
 
         let original = resolveOriginal(englishOut: enOut, otherOut: otherOut, source: source)
         var (en, other) = cells(englishOut: enOut, otherOut: otherOut, source: source, original: original)
@@ -818,13 +782,48 @@ final class TranscriberViewModel: ObservableObject {
         refreshHasPairs()
         archive.save(transcript.pairs)
         lastFlushAt = Date()
+        recorder?.log(stream: "app", kind: "row",
+                      text: "[\(original.rawValue)] EN=\(en) | OTHER=\(other) | SRC=\(source)")
     }
 
-    private func resetLiveRow() {
+    /// Split the live source into this row's text and the chunks that belong to the next
+    /// row (arrived after `cutoff`). Punctuation that opens the carried text (". How are")
+    /// closes this row's sentence, so it stays here.
+    private func splitSource(cutoff: Date?) -> (own: String, carry: [SourceChunk]) {
+        guard let cutoff, let i = liveSource.firstIndex(where: { $0.at > cutoff }) else {
+            return (liveTranscription, [])
+        }
+        var own = liveSource[..<i].map(\.text).joined()
+        var carry = Array(liveSource[i...])
+        let head = carry[0].text
+        let lead = head.prefix { $0.isPunctuation || $0.isWhitespace }
+        own += lead
+        carry[0] = SourceChunk(at: carry[0].at, text: String(head.dropFirst(lead.count)))
+        if !carry.contains(where: { hasWords($0.text) }) { return (own + carry.map(\.text).joined(), []) }
+        return (own, carry)
+    }
+
+    /// Trim whitespace plus the stray terminator the transcript sometimes opens a row with
+    /// (". How are you"). Opening ¿ / ¡ are part of the sentence and stay.
+    private func trimSource(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(t.drop { ".,;:!?…".contains($0) || $0.isWhitespace })
+    }
+
+    private func resetLiveRow(keepingSource carry: [SourceChunk] = []) {
         liveEnglishOut = ""
         liveOtherOut = ""
-        liveTranscription = ""
+        liveSource = carry
         updateLiveDisplay()
+    }
+
+    private func scheduleSourceOnlyFlush() {
+        flushWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in self?.flushLive() }
+        }
+        flushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Self.sourceOnlyFlushMs), execute: work)
     }
 
     // MARK: - Spoken-language text
@@ -845,13 +844,16 @@ final class TranscriberViewModel: ObservableObject {
 
     /// Which language was spoken in this row.
     ///
-    /// First check which stream did the translating. It lines up with the row exactly,
-    /// unlike the transcript, which arrives in ~2 s chunks. The stream for the language being
-    /// spoken returns nothing or a partial echo, while the other stream returns a full
-    /// translation, so when one side is clearly longer, the OTHER language was spoken.
-    /// When the two are similar (full echo, or a third language), fall back to detecting
-    /// the language of the transcript.
+    /// The source transcript decides when it's long enough to classify: it comes from the
+    /// same socket as the translations, so it matches the row. Without it, fall back to which
+    /// stream did the translating: the stream for the spoken language returns nothing or an
+    /// echo, the other a full translation, so the clearly longer side is usually the
+    /// translation. That guess fails when one stream echoes and the other stays silent
+    /// (both sides then look like "one side has text"), which is why it's only the fallback.
     private func resolveOriginal(englishOut: String, otherOut: String, source: String) -> OriginalLanguage {
+        let s = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fromSource = classifySourceLanguage(s)
+        if fromSource != .unknown { return fromSource }
         let enLen = Double(letterCount(englishOut))
         // Scale scripts that pack more meaning per character, so a full translation in
         // either direction comes out about the same length.
@@ -860,8 +862,7 @@ final class TranscriberViewModel: ObservableObject {
         let minLen = 8.0
         if enLen >= minLen, enLen >= skew * otherLen { return .other }
         if otherLen >= minLen, otherLen >= skew * enLen { return .english }
-        let s = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? .unknown : classifySourceLanguage(s)
+        return .unknown
     }
 
     private func scriptDensity(_ code: String) -> Double {
@@ -892,7 +893,7 @@ final class TranscriberViewModel: ObservableObject {
 
     /// Recompute what the live pane shows from the raw buffers and the transcript.
     private func updateLiveDisplay() {
-        let source = liveTranscription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = trimSource(liveTranscription)
         let original = resolveOriginal(englishOut: liveEnglishOut, otherOut: liveOtherOut, source: source)
         let (en, other) = cells(englishOut: liveEnglishOut, otherOut: liveOtherOut,
                                 source: source, original: original)
@@ -902,35 +903,70 @@ final class TranscriberViewModel: ObservableObject {
         if liveText.original != original { liveText.original = original }
     }
 
-    /// Route source-transcript text. Transcription arrives in ~2 s chunks, so the tail of
-    /// an utterance can land just after its row was saved; text arriving within 1.2 s of a
-    /// save, before anything new has started, goes to that saved row instead of starting
-    /// the next one.
-    private func handleTranscriptText(_ text: String) {
-        if liveEnglishOut.isEmpty, liveOtherOut.isEmpty, liveTranscription.isEmpty,
-           let last = lastFlushAt, Date().timeIntervalSince(last) < 1.2,
-           let index = transcript.pairs.indices.last {
-            let old = transcript.pairs[index]
-            let oldSource = old.source.trimmingCharacters(in: .whitespacesAndNewlines)
-            let newSource = (old.source + text).trimmingCharacters(in: .whitespacesAndNewlines)
-            var english = old.english
-            var other = old.other
-            // Extend the spoken cell only if it was filled from the transcript.
-            switch old.originalLanguage {
-            case .english where old.english == oldSource: english = newSource
-            case .other where old.other == oldSource:     other = newSource
-            default: break
-            }
-            // New id: the history list detects changes by the last row's id.
-            transcript.pairs[index] = UtterancePair(
-                id: UUID().uuidString, english: english, other: other,
-                originalLanguage: old.originalLanguage, startedAt: old.startedAt,
-                otherLanguage: old.otherLanguage, speaker: old.speaker, source: newSource)
-            archive.save(transcript.pairs)
+    /// Source-transcript delta from the English socket. Shown in the live pane right away.
+    /// It doesn't move the row's flush timer: rows are timed by the translations, which lag
+    /// the source. If no translation is live, a fallback timer saves the source on its own.
+    private func handleSourceDelta(_ text: String) {
+        scheduleTranscriptionReset()
+        guard isPlausibleSource(text) else {
+            recorder?.log(stream: "app", kind: "dropped-source", text: text)
             return
         }
-        liveTranscription += text
+        liveSource.append(SourceChunk(at: Date(), text: text))
+        if liveEnglishOut.isEmpty, liveOtherOut.isEmpty {
+            scheduleSourceOnlyFlush()
+        }
         updateLiveDisplay()
+    }
+
+    /// The input transcription locks onto the first language it hears and then drops the
+    /// other one entirely (replays: English speech after Spanish produced no transcript at
+    /// all). Re-arming it clears the lock. Do it once per pause, this long after the last
+    /// source text: often enough that a switch of language loses at most ~1 s, and never
+    /// mid-sentence, which garbles the sentence. When the other language starts and is being
+    /// dropped, no source text arrives, so the reset fires and lets it through.
+    private static let transcriptionResetQuietSec = 1.0
+
+    private func scheduleTranscriptionReset() {
+        transcriptionResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.englishClient?.resetInputTranscription()
+                self.recorder?.log(stream: "app", kind: "transcription-reset")
+            }
+        }
+        transcriptionResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.transcriptionResetQuietSec, execute: work)
+    }
+
+    /// Right after a reset the transcription sometimes renders noise as a word in an
+    /// unrelated script (Thai, Korean during an English/Spanish call). Keep deltas whose
+    /// letters are Latin (English) or in the selected language's script.
+    private func isPlausibleSource(_ text: String) -> Bool {
+        let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        guard !letters.isEmpty else { return true }
+        let allowed = Self.scriptRanges(for: baseLanguage(sessionOtherLanguage))
+        return letters.contains { s in
+            s.value < 0x0250 || allowed.contains { $0.contains(s.value) }
+        }
+    }
+
+    /// Unicode blocks for the non-Latin scripts the dropdown offers.
+    private static func scriptRanges(for code: String) -> [ClosedRange<UInt32>] {
+        switch code {
+        case "ru", "uk": return [0x0400...0x04FF]
+        case "el":       return [0x0370...0x03FF, 0x1F00...0x1FFF]
+        case "he":       return [0x0590...0x05FF]
+        case "ar":       return [0x0600...0x06FF, 0x0750...0x077F]
+        case "hi":       return [0x0900...0x097F]
+        case "th":       return [0x0E00...0x0E7F]
+        case "ko":       return [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF]
+        case "ja":       return [0x3040...0x30FF, 0x4E00...0x9FFF, 0x3400...0x4DBF]
+        case "zh":       return [0x4E00...0x9FFF, 0x3400...0x4DBF, 0x3000...0x303F]
+        case "vi":       return [0x1E00...0x1EFF]
+        default:         return []
+        }
     }
 
     /// "You" / "Them" for a row, from mic vs. system-audio activity. Only in Both mode.
@@ -959,16 +995,81 @@ final class TranscriberViewModel: ObservableObject {
     /// `NLLanguageRecognizer`. Map English → `.english`, the picked other language → `.other`,
     /// anything else (including empty/too-short transcripts) → `.unknown`.
     private func classifySourceLanguage(_ text: String) -> OriginalLanguage {
-        guard text.count >= 5 else { return .unknown }
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        guard let lang = recognizer.dominantLanguage else { return .unknown }
-        // NLLanguage codes can carry a script suffix (Chinese comes back as "zh-Hans" /
-        // "zh-Hant"), so compare only the base language against the picked ISO 639-1 code.
-        let code = baseLanguage(lang.rawValue)
+        guard text.count >= 5, let (code, p) = detectLanguage(text), p >= 0.6 else { return .unknown }
         if code == "en" { return .english }
         if code == baseLanguage(sessionOtherLanguage) { return .other }
         return .unknown
+    }
+
+    /// Dominant language of `text` as a base ISO 639-1 code, with its probability.
+    /// NLLanguage codes can carry a script suffix (Chinese comes back as "zh-Hans"), so only
+    /// the base language is returned.
+    private func detectLanguage(_ text: String) -> (code: String, confidence: Double)? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let (lang, p) = recognizer.languageHypotheses(withMaximum: 1).first else { return nil }
+        return (baseLanguage(lang.rawValue), p)
+    }
+
+    // MARK: - Language mismatch / switching
+    //
+    // A conversation is normally English plus one other language. When the source keeps
+    // coming back in a third language (the dropdown was left on the wrong one), suggest a
+    // switch. English rows are neutral, so alternating English / Spanish still counts.
+
+    private static let mismatchMinLetters = 12
+    private static let mismatchMinConfidence = 0.9
+    private static let mismatchRowsNeeded = 2
+
+    private func trackLanguageMismatch(_ source: String) {
+        guard isRunning, letterCount(source) >= Self.mismatchMinLetters,
+              let (code, p) = detectLanguage(source), p >= Self.mismatchMinConfidence,
+              code != "en" else { return }
+        if code == baseLanguage(sessionOtherLanguage) {
+            resetMismatch()
+            return
+        }
+        // Only languages the dropdown offers can be switched to.
+        guard Languages.common.contains(where: { $0.code == code }),
+              !dismissedSuggestions.contains(code) else { return }
+        if code == mismatchCode {
+            mismatchCount += 1
+        } else {
+            mismatchCode = code
+            mismatchCount = 1
+        }
+        if mismatchCount >= Self.mismatchRowsNeeded, languageSuggestion?.code != code {
+            languageSuggestion = Languages.find(code)
+        }
+    }
+
+    private func resetMismatch() {
+        mismatchCode = nil
+        mismatchCount = 0
+        if languageSuggestion != nil { languageSuggestion = nil }
+    }
+
+    func acceptLanguageSuggestion() {
+        guard let s = languageSuggestion else { return }
+        selectedOtherLanguage = s.code   // didSet switches the live session
+        resetMismatch()
+    }
+
+    func dismissLanguageSuggestion() {
+        if let s = languageSuggestion { dismissedSuggestions.insert(s.code) }
+        resetMismatch()
+    }
+
+    /// Point the running session's non-English stream at a new language without
+    /// reconnecting. The current row is saved first, under the old language.
+    private func switchSessionLanguage(to code: String) {
+        flushWork?.cancel(); flushWork = nil
+        flushLive()
+        sessionOtherLanguage = code
+        otherClient?.setTargetLanguage(code)
+        recorder?.log(stream: "app", kind: "switch", text: code)
+        resetMismatch()
+        setStatus("Switched to \(Languages.find(code).displayName)", isError: false)
     }
 
     private func baseLanguage(_ code: String) -> String {
@@ -1036,7 +1137,6 @@ final class TranscriberViewModel: ObservableObject {
         if diagnostics.englishDeltasReceived != rawEnglishDeltasReceived { diagnostics.englishDeltasReceived = rawEnglishDeltasReceived }
         if diagnostics.otherDeltasReceived != rawOtherDeltasReceived { diagnostics.otherDeltasReceived = rawOtherDeltasReceived }
         if diagnostics.eventCounts != rawEventCounts { diagnostics.eventCounts = rawEventCounts }
-        if diagnostics.transcriptionEventCounts != rawTranscriptionEventCounts { diagnostics.transcriptionEventCounts = rawTranscriptionEventCounts }
         if diagnostics.transcriptionCharsReceived != rawTranscriptionCharsReceived { diagnostics.transcriptionCharsReceived = rawTranscriptionCharsReceived }
     }
 

@@ -106,7 +106,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Detect source language")
                         .font(.subheadline)
-                    Text("Runs a third transcription session that fills in what was actually said (the translation model often returns nothing for the language being spoken) and bolds it. Turn off only to save cost.")
+                    Text("Transcribes what was actually said on the English stream. Fills in the spoken-language text (the translation model often returns nothing for the language being spoken), bolds it, and warns when the conversation is in a different language than the one selected. Turn off only to save cost.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -130,7 +130,7 @@ struct SettingsView: View {
                 .disabled(vm.isRunning || !vm.detectSourceLanguage)
             }
 
-            Text("Applies on next Start. The timing sliders and the detection-speed picker live in the bar under the main window's toolbar.")
+            Text("Applies on next Start. The timing sliders live in the bar under the main window's toolbar.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

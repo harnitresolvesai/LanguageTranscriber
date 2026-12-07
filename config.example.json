@@ -5,6 +5,5 @@
     "segmentSilenceMs": 1500,
     "sentenceFlushMs": 700,
     "transcriptionModel": "gpt-realtime-whisper",
-    "transcriptionDelay": "low",
     "detectSourceLanguage": true
 }

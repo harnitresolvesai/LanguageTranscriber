@@ -1,9 +1,9 @@
 import Foundation
 
-/// Which language the speaker actually used for this utterance. Determined by running a
-/// third (transcription-only) realtime session in parallel with the two translation
-/// sessions and feeding its source-language transcript through `NLLanguageRecognizer`.
-/// That transcript also fills the spoken-language cell when the translation model returns
+/// Which language the speaker actually used for this utterance. Determined from which
+/// translation stream did the translating, falling back to running the source transcript
+/// (input transcription on the English session) through `NLLanguageRecognizer`. That
+/// transcript also fills the spoken-language cell when the translation model returns
 /// nothing for same-language speech.
 enum OriginalLanguage: String, Equatable {
     case english
@@ -39,6 +39,6 @@ struct UtterancePair: Identifiable, Equatable {
     /// ISO code of the non-English column at the time this row was recorded.
     var otherLanguage: String
     var speaker: SpeakerLabel?
-    /// What was actually said, from the source-language transcription stream.
+    /// What was actually said, from the English session's input transcription.
     var source: String = ""
 }

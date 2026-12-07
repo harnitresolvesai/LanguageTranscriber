@@ -12,6 +12,12 @@ struct ContentView: View {
             if !vm.configLoaded {
                 ConfigBanner(message: vm.configIssue ?? "")
             }
+            if let suggestion = vm.languageSuggestion {
+                LanguageSuggestionBanner(language: suggestion,
+                                         current: Languages.find(vm.selectedOtherLanguage),
+                                         accept: vm.acceptLanguageSuggestion,
+                                         dismiss: vm.dismissLanguageSuggestion)
+            }
             transcriptArea
             // Isolated subview observing the DiagnosticsStore (a plain `let` on the VM, read
             // here WITHOUT subscribing ContentView to it). A 4 Hz diagnostics tick fires
@@ -49,7 +55,10 @@ struct ContentView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .frame(minWidth: 140)
-                .disabled(vm.isRunning)
+                // Stays enabled while running: a change switches the live session.
+                .help(vm.isRunning
+                      ? "Language besides English. Changing it now switches the live session; a sentence in flight may be lost."
+                      : "Language besides English in this conversation.")
             }
 
             Spacer()
@@ -60,7 +69,11 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Image(systemName: vm.isRunning ? "stop.circle.fill" : "play.circle.fill")
                         .font(.system(size: 15, weight: .semibold))
-                    Text(vm.isRunning ? "Stop" : "Start").fontWeight(.semibold)
+                    // The language on the button is the reminder to check it before starting.
+                    Text(vm.isRunning
+                         ? "Stop"
+                         : "Start · \(Languages.find(vm.selectedOtherLanguage).displayName)")
+                        .fontWeight(.semibold)
                 }
                 .frame(minWidth: 70)
             }
@@ -104,8 +117,7 @@ struct ContentView: View {
     // MARK: - Settings bar
     //
     // Always-visible strip under the toolbar for the tuning knobs that used to hide in the
-    // Settings sheet. The two timing sliders apply LIVE (read in scheduleFlush()); the
-    // detection-speed picker is read at start(), so it applies on the next Start. All three
+    // Settings sheet. The two timing sliders apply LIVE (read in scheduleFlush()). Both
     // values are low-churn (they change only on direct user interaction), so binding them
     // here doesn't reintroduce the per-delta body re-evals the store split exists to prevent.
 
@@ -125,43 +137,12 @@ struct ContentView: View {
                          step: 50,
                          help: "Shorter wait used once both sides end a sentence. Doesn't affect how fast text appears: the live pane shows every word immediately. Applies live.")
 
-            Divider().frame(height: 26)
-
-            HStack(spacing: 6) {
-                Text("Detection speed")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("", selection: $vm.transcriptionDelay) {
-                    ForEach(TranscriberViewModel.transcriptionDelayOptions, id: \.value) { option in
-                        Text(option.label).tag(option.value)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(vm.isRunning
-                          || !vm.detectSourceLanguage
-                          || vm.transcriptionModel != "gpt-realtime-whisper")
-            }
-            .help(detectionSpeedHelp)
-
             Spacer()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .background(Color(NSColor.windowBackgroundColor))
         .overlay(Divider(), alignment: .bottom)
-    }
-
-    private var detectionSpeedHelp: String {
-        if !vm.detectSourceLanguage {
-            return "Source-language detection is off (enable it in Settings, ⌘,)."
-        }
-        if vm.transcriptionModel != "gpt-realtime-whisper" {
-            return "Detection speed is only supported by the gpt-realtime-whisper model (change the model in Settings, ⌘,)."
-        }
-        return "Latency/accuracy tradeoff for the source-language detection session — faster fills in and bolds the spoken-language text sooner; more accurate waits for more audio context. Applies on next Start."
     }
 
     private func timingSlider(label: String,
@@ -579,7 +560,7 @@ private struct HistoryListView: View, Equatable {
         }
         .contextMenu {
             Button("Copy English") { copyToClipboard(pair.english) }
-            Button("Copy \(Languages.find(otherLanguage).displayName)") { copyToClipboard(pair.other) }
+            Button("Copy \(Languages.find(pair.otherLanguage).displayName)") { copyToClipboard(pair.other) }
             Button("Copy Both") { copyToClipboard("\(pair.other)\n\n\(pair.english)") }
         }
     }
@@ -590,6 +571,15 @@ private struct HistoryListView: View, Equatable {
             Text(pair.startedAt.formatted(date: .omitted, time: .standard))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.tertiary)
+            // Rows recorded before a language switch say which language their column holds.
+            if pair.otherLanguage != otherLanguage {
+                Text(pair.otherLanguage.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    .help("This row's left column is \(Languages.find(pair.otherLanguage).displayName)")
+            }
             if let speaker = pair.speaker {
                 Text(speaker.displayName)
                     .font(.caption2.weight(.semibold))
@@ -602,17 +592,12 @@ private struct HistoryListView: View, Equatable {
         .padding(.top, 8)
     }
 
-    /// Row color so turns are easy to tell apart: by speaker when known (Both mode),
-    /// otherwise by the language spoken, which in a bilingual call usually tracks the speaker.
+    /// Row color means one thing: who was speaking (Both mode only). Orange = You,
+    /// teal = Them, no tint when both were active or the speaker is unknown (Mic / System
+    /// mode). The spoken language is shown by bold text, not color.
     private func rowTint(_ pair: UtterancePair) -> Color? {
-        if let speaker = pair.speaker {
-            return speaker == .both ? nil : speakerColor(speaker)
-        }
-        switch pair.originalLanguage {
-        case .english: return .blue
-        case .other:   return .orange   // indigo is too close to blue to tell turns apart
-        case .unknown: return nil
-        }
+        guard let speaker = pair.speaker, speaker != .both else { return nil }
+        return speakerColor(speaker)
     }
 
     private func speakerColor(_ speaker: SpeakerLabel) -> Color {
@@ -663,6 +648,34 @@ private struct HistoryListView: View, Equatable {
 }
 
 // MARK: - ConfigBanner
+
+/// Shown when the source keeps coming back in a language that is neither English nor the
+/// selected one. Nothing changes until the user clicks Switch.
+private struct LanguageSuggestionBanner: View {
+    let language: Language
+    let current: Language
+    let accept: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "globe").foregroundStyle(.orange)
+            Text("Sounds like \(language.displayName), but \(current.displayName) is selected.")
+                .font(.callout)
+            Spacer()
+            Button("Switch to \(language.displayName)", action: accept)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button("Dismiss", action: dismiss)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.10))
+        .overlay(Divider(), alignment: .bottom)
+    }
+}
 
 private struct ConfigBanner: View {
     let message: String
@@ -852,7 +865,7 @@ private struct TranscriptionChip: View {
         }
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.10)))
-        .help("Source-language transcription session — \(status). Fills in and bolds the spoken-language text. \(chars) chars received.")
+        .help("Source-language transcript (from the English stream): \(status). Fills in and bolds the spoken-language text. \(chars) chars received.")
     }
 
     private var tint: Color {

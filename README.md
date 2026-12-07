@@ -10,7 +10,7 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 - **Three audio sources**: microphone, system audio (Zoom / Google Meet / Webex / anything playing through your speakers), or both mixed together
 - **Stable scrollback** — the history column is yours to read through without being yanked to the bottom every time a new line arrives; a separate live pane at the bottom shows the current utterance
 - **Per-column or per-paragraph copy** to the system clipboard
-- **Timestamps and speaker labels**: every row shows when it started, and in Both mode whether it was you (microphone) or them (call audio)
+- **Timestamps and speaker labels**: every row shows when it started, and in Both mode whether it was you (microphone) or them (call audio). Row color means only the speaker (orange = you, teal = them); the language that was actually spoken is in bold
 - **Autosave + Markdown export**: the transcript is rewritten to `~/Library/Application Support/LanguageTranscriber/Transcripts/` after every row, so quitting or a crash doesn't lose a call; export a copy anywhere from the share button
 - **API key stored in the macOS Keychain** (no plain-text disk storage by default)
 - **Live diagnostics** — permission badges, bytes uploaded, deltas received, last-frame age — all in the status bar
@@ -62,9 +62,8 @@ Loading order (first hit wins):
 | `otherLanguage` | `pt` | ISO 639-1 code for the non-English pane. |
 | `segmentSilenceMs` | `1500` | "Mid-sentence wait": ms to wait when the text stops mid-sentence (or one side has no text yet) before saving the row anyway. Minimum 1500, since the translation model pauses 0.6-0.8 s inside sentences. Only decides where rows break; the live pane shows text immediately. Adjustable live from the bar under the toolbar. |
 | `sentenceFlushMs` | `700` | Shorter wait used once both sides end a sentence. Adjustable live from the bar under the toolbar. |
-| `transcriptionModel` | `gpt-realtime-whisper` | Model for the source-language detection session. |
-| `transcriptionDelay` | `low` | Latency/accuracy tradeoff for `gpt-realtime-whisper` (`minimal`/`low`/`medium`/`high`/`xhigh`). Lower = earlier partial text, higher = better word accuracy. Shown as "Detection speed" in the UI. |
-| `detectSourceLanguage` | `true` | Run a third transcription session that fills in the spoken-language text (the translation model often returns nothing for the language being spoken) and bolds it. |
+| `transcriptionModel` | `gpt-realtime-whisper` | Source-language transcription model, run on the English translation session. |
+| `detectSourceLanguage` | `true` | Transcribe what was actually said (on the English session). Fills in the spoken-language text (the translation model often returns nothing for the language being spoken), bolds it, and drives the wrong-language warning. |
 
 ## Run
 
@@ -78,7 +77,8 @@ On first launch macOS will prompt for **Microphone** permission (for Mic and Bot
 ### Tips
 
 - **Use headphones** in Both mode. Without them, your speakers leak the call audio back into your microphone, and the model will transcribe the same utterance twice. A built-in Jaccard-similarity dedup catches most of these, but headphones are the cleanest fix.
-- **Pin the language** via `otherLanguage` in `config.json` (or just pick from the toolbar dropdown). You can switch any time while the app is idle.
+- **Pick the language** from the toolbar dropdown. The app remembers your last pick across launches (`otherLanguage` in `config.json` only sets the first-launch default). The Start button shows it as a reminder. You can change it mid-session; the sentence in flight at that moment may be lost.
+- **Wrong-language warning**: if a couple of utterances in a row come back in a language that is neither English nor the selected one, a banner offers to switch. Nothing changes until you click.
 - **Copy** — column headers have a *Copy* button; right-click any row for per-row copy options.
 - **Press Space** to start/stop while the window is focused. Stopping and starting again keeps the transcript; use the eraser button to clear it.
 - **Dropped connections reconnect automatically** with backoff, without stopping capture or losing the transcript.

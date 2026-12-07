@@ -22,7 +22,19 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
 
     private let apiKey: String
     private let model: String
-    private let targetLanguage: String
+    /// Source-language transcription model run inside this session, or nil for none. The
+    /// translation endpoint accepts only `model` here (`delay`, `language` and `prompt` are
+    /// rejected, and a rejected field voids the whole session.update).
+    private let inputTranscriptionModel: String?
+
+    /// Guarded by `lock`: read on the URLSession delegate queue (session.created), written on
+    /// the main actor (mid-session language switch).
+    private let lock = NSLock()
+    private var _targetLanguage: String
+    private var targetLanguage: String {
+        get { lock.lock(); defer { lock.unlock() }; return _targetLanguage }
+        set { lock.lock(); _targetLanguage = newValue; lock.unlock() }
+    }
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -35,11 +47,15 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     /// Fires for EVERY incoming event with its type. For diagnostics — lets the UI surface
     /// what the server is actually emitting so we can verify our handlers match.
     var onAnyEvent: ((String) -> Void)?
+    /// Debug capture (see SessionRecorder) and this socket's name in it.
+    var recorder: SessionRecorder?
+    var recorderTag = ""
 
-    init(apiKey: String, model: String, targetLanguage: String) {
+    init(apiKey: String, model: String, targetLanguage: String, inputTranscriptionModel: String? = nil) {
         self.apiKey = apiKey
         self.model = model
-        self.targetLanguage = targetLanguage
+        self._targetLanguage = targetLanguage
+        self.inputTranscriptionModel = inputTranscriptionModel
         super.init()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
@@ -82,6 +98,27 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
         }
     }
 
+    /// Switch the output language without reconnecting. The server acks in ~70 ms and new-
+    /// language output starts ~1.3 s later; whatever it was translating at that moment is
+    /// dropped.
+    func setTargetLanguage(_ code: String) {
+        targetLanguage = code
+        configureSession()
+    }
+
+    /// Turn input transcription off and on again. The transcription locks onto the first
+    /// language it hears and then silently drops speech in the other one; this clears the
+    /// lock. Call it in a pause: a reset mid-sentence garbles that sentence.
+    func resetInputTranscription() {
+        guard let task, let inputTranscriptionModel else { return }
+        let output: [String: Any] = ["language": targetLanguage]
+        sendJSON(["type": "session.update",
+                  "session": ["audio": ["input": ["transcription": NSNull()], "output": output]]], on: task)
+        sendJSON(["type": "session.update",
+                  "session": ["audio": ["input": ["transcription": ["model": inputTranscriptionModel]],
+                                        "output": output]]], on: task)
+    }
+
     func sendAudio(base64: String, byteCount: Int) {
         guard let task else { return }
         let payload: [String: Any] = [
@@ -109,15 +146,13 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
         // `audio.input.format` (which the transcription endpoint accepts) is rejected with
         // "Unknown parameter: 'session.audio.input.format'", which fails the whole update —
         // leaving the server with no translation target and no proper output stream.
+        var audio: [String: Any] = ["output": ["language": targetLanguage]]
+        if let inputTranscriptionModel {
+            audio["input"] = ["transcription": ["model": inputTranscriptionModel]]
+        }
         let payload: [String: Any] = [
             "type": "session.update",
-            "session": [
-                "audio": [
-                    "output": [
-                        "language": targetLanguage
-                    ]
-                ]
-            ]
+            "session": ["audio": audio]
         ]
         sendJSON(payload, on: task)
     }
@@ -166,6 +201,21 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
 
         // Diagnostics: surface every received event type up to the view model.
         onAnyEvent?(type)
+        if let recorder {
+            let delta = json["delta"] as? String
+            if type.contains("transcript"), type.contains("delta"), let delta {
+                recorder.log(stream: recorderTag,
+                             kind: type.contains("input") ? "source" : "target", text: delta)
+            } else {
+                // Everything else (session.updated, errors, *.done, unknown types) with its
+                // payload minus audio, so unexpected event shapes show up.
+                var j = json
+                j.removeValue(forKey: "audio")
+                let body = (try? JSONSerialization.data(withJSONObject: j))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                recorder.log(stream: recorderTag, kind: type, text: String(body.prefix(2000)))
+            }
+        }
 
         switch type {
         case "session.created", "session.updated":
