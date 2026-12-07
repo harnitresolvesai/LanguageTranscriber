@@ -10,6 +10,8 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 - **Three audio sources**: microphone, system audio (Zoom / Google Meet / Webex / anything playing through your speakers), or both mixed together
 - **Stable scrollback** — the history column is yours to read through without being yanked to the bottom every time a new line arrives; a separate live pane at the bottom shows the current utterance
 - **Per-column or per-paragraph copy** to the system clipboard
+- **Timestamps and speaker labels**: every row shows when it started, and in Both mode whether it was you (microphone) or them (call audio)
+- **Autosave + Markdown export**: the transcript is rewritten to `~/Library/Application Support/LanguageTranscriber/Transcripts/` after every row, so quitting or a crash doesn't lose a call; export a copy anywhere from the share button
 - **API key stored in the macOS Keychain** (no plain-text disk storage by default)
 - **Live diagnostics** — permission badges, bytes uploaded, deltas received, last-frame age — all in the status bar
 - **Native Swift Package**, no Xcode project required — `./build.sh` produces an ad-hoc-signed `.app` bundle
@@ -27,7 +29,9 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 # → build/LanguageTranscriber.app
 ```
 
-The script builds the Swift package, wraps the executable into a `.app` bundle with the right `Info.plist` + entitlements + icon, and applies an ad-hoc code signature.
+The script builds the Swift package, wraps the executable into a `.app` bundle with the right `Info.plist` + entitlements + icon, and code-signs it.
+
+macOS ties Microphone and Screen Recording grants to the app's signature. If an "Apple Development" certificate is in your keychain, `build.sh` signs with it, so the grants survive rebuilds. Without one it falls back to an ad-hoc signature, which changes every build and makes macOS ask for permissions again. Override with `SIGN_IDENTITY="<identity>" ./build.sh`.
 
 ## Configure your API key
 
@@ -56,11 +60,11 @@ Loading order (first hit wins):
 | `apiKey` | — | Your OpenAI API key. Strongly prefer the Settings → Keychain path. |
 | `model` | `gpt-realtime-translate` | Realtime translation model. |
 | `otherLanguage` | `pt` | ISO 639-1 code for the non-English pane. |
-| `segmentSilenceMs` | `1500` | Ms of no deltas before the live buffer is pushed to history. Adjustable live from the bar under the toolbar. |
-| `sentenceFlushMs` | `700` | Shorter quiet window applied once the buffer ends a sentence. Adjustable live from the bar under the toolbar. |
+| `segmentSilenceMs` | `1500` | "Mid-sentence wait": ms to wait when the text stops mid-sentence (or one side has no text yet) before saving the row anyway. Minimum 1500, since the translation model pauses 0.6-0.8 s inside sentences. Only decides where rows break; the live pane shows text immediately. Adjustable live from the bar under the toolbar. |
+| `sentenceFlushMs` | `700` | Shorter wait used once both sides end a sentence. Adjustable live from the bar under the toolbar. |
 | `transcriptionModel` | `gpt-realtime-whisper` | Model for the source-language detection session. |
 | `transcriptionDelay` | `low` | Latency/accuracy tradeoff for `gpt-realtime-whisper` (`minimal`/`low`/`medium`/`high`/`xhigh`). Lower = earlier partial text, higher = better word accuracy. Shown as "Detection speed" in the UI. |
-| `detectSourceLanguage` | `true` | Run a third transcription session to highlight which side was originally spoken. |
+| `detectSourceLanguage` | `true` | Run a third transcription session that fills in the spoken-language text (the translation model often returns nothing for the language being spoken) and bolds it. |
 
 ## Run
 
@@ -76,7 +80,8 @@ On first launch macOS will prompt for **Microphone** permission (for Mic and Bot
 - **Use headphones** in Both mode. Without them, your speakers leak the call audio back into your microphone, and the model will transcribe the same utterance twice. A built-in Jaccard-similarity dedup catches most of these, but headphones are the cleanest fix.
 - **Pin the language** via `otherLanguage` in `config.json` (or just pick from the toolbar dropdown). You can switch any time while the app is idle.
 - **Copy** — column headers have a *Copy* button; right-click any row for per-row copy options.
-- **Press Space** to start/stop while the window is focused.
+- **Press Space** to start/stop while the window is focused. Stopping and starting again keeps the transcript; use the eraser button to clear it.
+- **Dropped connections reconnect automatically** with backoff, without stopping capture or losing the transcript.
 
 ## Architecture
 

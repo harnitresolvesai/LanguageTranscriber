@@ -15,7 +15,7 @@ import Foundation
 ///
 /// Translation is continuous: there are no item_ids or per-turn completion events.
 /// Turn boundaries are handled in the view model via a silence timer.
-final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
+final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     enum ConnectionState {
         case disconnected, connecting, connected, failed(String)
     }
@@ -24,7 +24,7 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
     private let model: String
     private let targetLanguage: String
 
-    private var session: URLSession!
+    private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var isReceiving = false
 
@@ -59,30 +59,34 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
-        task = session.webSocketTask(with: request)
+        task = session?.webSocketTask(with: request)
         task?.resume()
         startReceiving()
     }
 
     func disconnect() {
-        if let task {
-            // Politely ask the server to flush pending output before closing.
-            sendJSON(["type": "session.close"], on: task)
-        }
-        // Give the server a brief moment to emit final deltas, then close.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.task?.cancel(with: .goingAway, reason: nil)
-            self?.task = nil
-            self?.isReceiving = false
+        // Detach the task right away so no further audio is sent, but keep receiving on it
+        // (the receive loop holds its own reference) so the deltas the server flushes in
+        // response to `session.close` still arrive.
+        guard let t = task else { return }
+        task = nil
+        sendJSON(["type": "session.close"], on: t)
+        // Give the server a brief moment to emit final deltas, then close. Invalidating the
+        // session releases its strong reference to us (its delegate); without it every
+        // client, including each one a reconnect replaces, would leak.
+        let session = self.session
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            t.cancel(with: .goingAway, reason: nil)
+            session?.finishTasksAndInvalidate()
             self?.onState?(.disconnected)
         }
     }
 
-    func sendAudio(_ pcm16: Data) {
+    func sendAudio(base64: String, byteCount: Int) {
         guard let task else { return }
         let payload: [String: Any] = [
             "type": "session.input_audio_buffer.append",
-            "audio": pcm16.base64EncodedString()
+            "audio": base64
         ]
         sendJSON(payload, on: task)
     }
@@ -119,13 +123,13 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func startReceiving() {
-        guard !isReceiving else { return }
+        guard !isReceiving, let task else { return }
         isReceiving = true
-        receiveLoop()
+        receiveLoop(on: task)
     }
 
-    private func receiveLoop() {
-        task?.receive { [weak self] result in
+    private func receiveLoop(on task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let message):
@@ -139,9 +143,11 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
                 @unknown default:
                     break
                 }
-                self.receiveLoop()
+                self.receiveLoop(on: task)
             case .failure(let error):
                 self.isReceiving = false
+                // A failure after we closed the socket ourselves is expected, not an error.
+                guard self.task === task else { return }
                 self.onState?(.failed(error.localizedDescription))
                 self.onError?("Connection error: \(error.localizedDescription)")
             }

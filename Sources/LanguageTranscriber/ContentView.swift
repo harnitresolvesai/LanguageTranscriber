@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var vm: TranscriberViewModel
@@ -81,6 +82,18 @@ struct ContentView: View {
             // re-run ContentView.body a few times/sec, rebuilding the toolbar's Pickers. While
             // running, Clear stays enabled so the user can wipe in-flight live text too.
             .disabled(!vm.isRunning && !vm.hasPairs)
+
+            Menu {
+                Button("Export as Markdown…") { exportMarkdown() }
+                    .disabled(!vm.hasPairs)
+                Button("Show Saved Transcripts in Finder") { showSavedTranscripts() }
+            } label: {
+                Image(systemName: "square.and.arrow.up").font(.system(size: 14))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Export the transcript, or open the autosaved copies")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -98,11 +111,11 @@ struct ContentView: View {
 
     private var settingsBar: some View {
         HStack(spacing: 14) {
-            timingSlider(label: "Paragraph break",
+            timingSlider(label: "Mid-sentence wait",
                          value: $vm.segmentSilenceMs,
-                         range: 300...3000,
+                         range: Double(TranscriberViewModel.minMidSentenceWaitMs)...5000,
                          step: 100,
-                         help: "Quiet window before the live text is committed to history as a paragraph. Applies live.")
+                         help: "How long to wait when the text stops mid-sentence (or one side has no text yet) before saving it as a row anyway. Doesn't affect how fast text appears: the live pane shows every word immediately. Applies live.")
 
             Divider().frame(height: 26)
 
@@ -110,7 +123,7 @@ struct ContentView: View {
                          value: $vm.sentenceFlushMs,
                          range: 200...2000,
                          step: 50,
-                         help: "Shorter quiet window used once the live text already ends a sentence. Applies live.")
+                         help: "Shorter wait used once both sides end a sentence. Doesn't affect how fast text appears: the live pane shows every word immediately. Applies live.")
 
             Divider().frame(height: 26)
 
@@ -148,7 +161,7 @@ struct ContentView: View {
         if vm.transcriptionModel != "gpt-realtime-whisper" {
             return "Detection speed is only supported by the gpt-realtime-whisper model (change the model in Settings, ⌘,)."
         }
-        return "Latency/accuracy tradeoff for the source-language detection session — faster shows the green \"originally spoken\" highlight sooner; more accurate waits for more audio context. Applies on next Start."
+        return "Latency/accuracy tradeoff for the source-language detection session — faster fills in and bolds the spoken-language text sooner; more accurate waits for more audio context. Applies on next Start."
     }
 
     private func timingSlider(label: String,
@@ -286,6 +299,29 @@ struct ContentView: View {
         pb.clearContents()
         pb.setString(trimmed, forType: .string)
     }
+
+    private func exportMarkdown() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = vm.suggestedExportFileName
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try vm.markdownForExport().write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    private func showSavedTranscripts() {
+        if let file = vm.archive.currentFile, FileManager.default.fileExists(atPath: file.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            return
+        }
+        let dir = TranscriptArchive.directory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
 }
 
 // MARK: - Live pane (isolated subview)
@@ -301,9 +337,9 @@ private struct LivePaneView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            liveCell(text: liveText.other, accent: .indigo)
+            liveCell(text: liveText.other, accent: .indigo, isOriginal: liveText.original == .other)
             Divider()
-            liveCell(text: liveText.english, accent: .blue)
+            liveCell(text: liveText.english, accent: .blue, isOriginal: liveText.original == .english)
         }
         .frame(height: 90)
         .background(Color(NSColor.controlBackgroundColor))
@@ -319,12 +355,12 @@ private struct LivePaneView: View {
     // clipped keeps the latest words visible (like live captions) without paying for
     // ScrollView/ScrollViewReader layout + a scrollTo animation on every delta. That
     // ScrollView relayout-per-delta was the dominant remaining CPU cost during speech.
-    private func liveCell(text: String, accent: Color) -> some View {
+    private func liveCell(text: String, accent: Color, isOriginal: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(accent.opacity(text.isEmpty ? 0.15 : 0.55))
                 .frame(width: 3)
-            cellContent(text: text, accent: accent)
+            cellContent(text: text, accent: accent, isOriginal: isOriginal)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
         .padding(14)
@@ -333,7 +369,7 @@ private struct LivePaneView: View {
     }
 
     @ViewBuilder
-    private func cellContent(text: String, accent: Color) -> some View {
+    private func cellContent(text: String, accent: Color, isOriginal: Bool) -> some View {
         if text.isEmpty {
             if isRunning {
                 HStack(spacing: 6) {
@@ -345,7 +381,7 @@ private struct LivePaneView: View {
             }
         } else {
             Text(text)
-                .font(.system(size: 16))
+                .font(.system(size: 16, weight: isOriginal ? .semibold : .regular))
                 .lineSpacing(4)
                 .italic()
                 .foregroundStyle(.primary.opacity(0.9))
@@ -526,12 +562,20 @@ private struct HistoryListView: View, Equatable {
     // MARK: - Rows
 
     private func pairRow(_ pair: UtterancePair) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            transcriptCell(pair.other, accent: .indigo,
-                           isOriginal: pair.originalLanguage == .other)
-            Divider()
-            transcriptCell(pair.english, accent: .blue,
-                           isOriginal: pair.originalLanguage == .english)
+        let tint = rowTint(pair)
+        return VStack(alignment: .leading, spacing: 0) {
+            rowCaption(pair)
+            HStack(alignment: .top, spacing: 0) {
+                transcriptCell(pair.other, accent: .indigo,
+                               isOriginal: pair.originalLanguage == .other)
+                Divider()
+                transcriptCell(pair.english, accent: .blue,
+                               isOriginal: pair.originalLanguage == .english)
+            }
+        }
+        .background(tint.map { $0.opacity(0.07) } ?? Color.clear)
+        .overlay(alignment: .leading) {
+            if let tint { Rectangle().fill(tint.opacity(0.7)).frame(width: 3) }
         }
         .contextMenu {
             Button("Copy English") { copyToClipboard(pair.english) }
@@ -540,23 +584,54 @@ private struct HistoryListView: View, Equatable {
         }
     }
 
+    /// Time the row started, plus who was talking when that's known (Both mode only).
+    private func rowCaption(_ pair: UtterancePair) -> some View {
+        HStack(spacing: 6) {
+            Text(pair.startedAt.formatted(date: .omitted, time: .standard))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+            if let speaker = pair.speaker {
+                Text(speaker.displayName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(speakerColor(speaker))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(speakerColor(speaker).opacity(0.12)))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    /// Row color so turns are easy to tell apart: by speaker when known (Both mode),
+    /// otherwise by the language spoken, which in a bilingual call usually tracks the speaker.
+    private func rowTint(_ pair: UtterancePair) -> Color? {
+        if let speaker = pair.speaker {
+            return speaker == .both ? nil : speakerColor(speaker)
+        }
+        switch pair.originalLanguage {
+        case .english: return .blue
+        case .other:   return .orange   // indigo is too close to blue to tell turns apart
+        case .unknown: return nil
+        }
+    }
+
+    private func speakerColor(_ speaker: SpeakerLabel) -> Color {
+        switch speaker {
+        case .you:  return .orange
+        case .them: return .teal
+        case .both: return .secondary
+        }
+    }
+
     private func transcriptCell(_ text: String, accent: Color, isOriginal: Bool = false) -> some View {
         Text(text.isEmpty ? "—" : text)
-            .font(.system(size: 16))
+            .font(.system(size: 16, weight: isOriginal ? .semibold : .regular))
             .lineSpacing(4)
             .foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .background(isOriginal ? originalLanguageHighlight : Color.clear)
-    }
-
-    /// Soft green tint applied to the cell whose language the speaker actually used,
-    /// as determined by Apple's NLLanguageRecognizer on the third (transcription-only)
-    /// realtime session. Adapts naturally to dark mode via the system green.
-    private var originalLanguageHighlight: Color {
-        Color.green.opacity(0.14)
     }
 
     // MARK: - Empty state
@@ -759,8 +834,8 @@ private struct DataChip: View {
     }
 }
 
-/// Chip for the source-language transcription session (used to drive the green "original
-/// language" highlight). Green when connected and receiving text, orange when connecting,
+/// Chip for the source-language transcription session (fills in and bolds the spoken-language
+/// text). Green when connected and receiving text, orange when connecting,
 /// red on failure, gray when off.
 private struct TranscriptionChip: View {
     let status: String
@@ -777,7 +852,7 @@ private struct TranscriptionChip: View {
         }
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.10)))
-        .help("Source-language transcription session — \(status). Drives the green highlight on the originally-spoken cell. \(chars) chars received.")
+        .help("Source-language transcription session — \(status). Fills in and bolds the spoken-language text. \(chars) chars received.")
     }
 
     private var tint: Color {

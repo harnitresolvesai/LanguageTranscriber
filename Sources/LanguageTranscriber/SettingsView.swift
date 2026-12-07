@@ -106,7 +106,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Detect source language")
                         .font(.subheadline)
-                    Text("Runs a third transcription session to highlight which side was originally spoken.")
+                    Text("Runs a third transcription session that fills in what was actually said (the translation model often returns nothing for the language being spoken) and bolds it. Turn off only to save cost.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -42,8 +42,22 @@ fi
 # Set executable bit
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-echo "==> Code-signing (ad-hoc)…"
-codesign --force --deep --sign - \
+# Signing identity. macOS ties Microphone / Screen Recording grants to the app's code
+# signature. An ad-hoc signature changes on every build, so macOS treats each rebuild as a
+# new app and asks for permissions again. Signing with a real certificate keeps a stable
+# identity, so grants survive rebuilds. Override with SIGN_IDENTITY="<name or SHA-1>";
+# by default we use the first "Apple Development" identity in the keychain, falling back to
+# ad-hoc (CI, machines without a developer certificate).
+SIGN_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -F'"' '/Apple Development/ { print $2; exit }')}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "==> Code-signing (ad-hoc; permissions will be re-requested after each rebuild)…"
+else
+    echo "==> Code-signing with \"$SIGN_IDENTITY\"…"
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" \
     --entitlements "$ROOT_DIR/Resources/${APP_NAME}.entitlements" \
     --options runtime \
     "$APP_BUNDLE" 2>&1 | grep -v "replacing existing signature" || true

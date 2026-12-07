@@ -25,6 +25,10 @@ final class AudioMixer {
     /// they need (e.g. for WebSocket send, none required).
     var onMixedPCM16: ((Data) -> Void)?
 
+    /// Optional "who is talking" meter, fed each tick with the two sources BEFORE they are
+    /// summed. Set it before `start()`; it is read on the mixer's queue.
+    var meter: SpeakerActivityMeter?
+
     func start() {
         stop()
         let queue = DispatchQueue(label: "com.languagetranscriber.audiomixer", qos: .userInitiated)
@@ -89,6 +93,8 @@ final class AudioMixer {
         // If neither side has any data this tick, suppress the emission entirely so we
         // don't flood the API with empty silence frames before audio is actually flowing.
         if micTake == 0 && sysTake == 0 { return }
+
+        meter?.add(mic: mic, sys: sys)
 
         var mixed = [Int16](repeating: 0, count: chunkSamples)
         for i in 0..<chunkSamples {

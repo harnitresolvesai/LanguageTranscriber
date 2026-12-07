@@ -39,7 +39,7 @@ private enum DebugLog {
 ///  - Send audio as `input_audio_buffer.append` (NOTE: no `session.` prefix here, unlike
 ///    the translation endpoint).
 ///  - Receive `conversation.item.input_audio_transcription.delta` and `.completed`.
-final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
+final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     enum ConnectionState {
         case disconnected, connecting, connected, failed(String)
     }
@@ -52,7 +52,7 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
     /// rejected field voids the ENTIRE session.update, so `configureSession` gates on model.
     private let delay: String?
 
-    private var session: URLSession!
+    private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var isReceiving = false
     private var commitTimer: DispatchSourceTimer?
@@ -97,7 +97,7 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
-        task = session.webSocketTask(with: request)
+        task = session?.webSocketTask(with: request)
         task?.resume()
         startReceiving()
         startCommitTimer()
@@ -108,17 +108,20 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         isReceiving = false
+        // Releases the session's strong reference to us (its delegate), so replaced
+        // clients are freed instead of leaking.
+        session?.finishTasksAndInvalidate()
         onState?(.disconnected)
     }
 
-    func sendAudio(_ pcm16: Data) {
+    func sendAudio(base64: String, byteCount: Int) {
         guard let task else { return }
         let payload: [String: Any] = [
             "type": "input_audio_buffer.append",
-            "audio": pcm16.base64EncodedString()
+            "audio": base64
         ]
         sendJSON(payload, on: task)
-        bytesSinceLastCommit &+= pcm16.count
+        bytesSinceLastCommit &+= byteCount
     }
 
     // MARK: - Manual commit
@@ -194,13 +197,13 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func startReceiving() {
-        guard !isReceiving else { return }
+        guard !isReceiving, let task else { return }
         isReceiving = true
-        receiveLoop()
+        receiveLoop(on: task)
     }
 
-    private func receiveLoop() {
-        task?.receive { [weak self] result in
+    private func receiveLoop(on task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let message):
@@ -214,9 +217,11 @@ final class TranscriptionClient: NSObject, URLSessionWebSocketDelegate {
                 @unknown default:
                     break
                 }
-                self.receiveLoop()
+                self.receiveLoop(on: task)
             case .failure(let error):
                 self.isReceiving = false
+                // A failure after we closed the socket ourselves is expected, not an error.
+                guard self.task === task else { return }
                 let nserr = error as NSError
                 let detail = "\(error.localizedDescription) (domain=\(nserr.domain) code=\(nserr.code))"
                 DebugLog.log("transcription", "receive failed: \(detail)")
