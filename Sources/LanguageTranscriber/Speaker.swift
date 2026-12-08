@@ -1,10 +1,10 @@
 import Foundation
 
-/// Which language the speaker actually used for this utterance. Determined from which
-/// translation stream did the translating, falling back to running the source transcript
-/// (input transcription on the English session) through `NLLanguageRecognizer`. That
-/// transcript also fills the spoken-language cell when the translation model returns
-/// nothing for same-language speech.
+/// Which language the speaker actually used for this utterance. Decided first by running the
+/// source transcript (input transcription on the English session) through
+/// `NLLanguageRecognizer`, falling back to comparing how much each translation stream
+/// returned. The transcript also fills the spoken-language cell when the translation model
+/// returns nothing for same-language speech.
 enum OriginalLanguage: String, Equatable {
     case english
     case other

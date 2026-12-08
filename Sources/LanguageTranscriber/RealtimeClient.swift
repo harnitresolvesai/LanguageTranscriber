@@ -27,8 +27,9 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     /// rejected, and a rejected field voids the whole session.update).
     private let inputTranscriptionModel: String?
 
-    /// Guarded by `lock`: read on the URLSession delegate queue (session.created), written on
-    /// the main actor (mid-session language switch).
+    /// Guards `targetLanguage`, `task` and `isReceiving`: they are read on the URLSession
+    /// delegate queue (session.created, receive callbacks) and written on the main actor
+    /// (connect, disconnect, mid-session language switch).
     private let lock = NSLock()
     private var _targetLanguage: String
     private var targetLanguage: String {
@@ -37,8 +38,12 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     }
 
     private var session: URLSession?
-    private var task: URLSessionWebSocketTask?
-    private var isReceiving = false
+    private var _task: URLSessionWebSocketTask?
+    private var task: URLSessionWebSocketTask? {
+        get { lock.lock(); defer { lock.unlock() }; return _task }
+        set { lock.lock(); _task = newValue; lock.unlock() }
+    }
+    private var _isReceiving = false
 
     var onState: ((ConnectionState) -> Void)?
     var onSourceDelta: ((String) -> Void)?      // source-language transcript delta
@@ -84,8 +89,12 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
         // Detach the task right away so no further audio is sent, but keep receiving on it
         // (the receive loop holds its own reference) so the deltas the server flushes in
         // response to `session.close` still arrive.
-        guard let t = task else { return }
-        task = nil
+        // Swap under the lock so a concurrent disconnect (stop racing a retire) closes once.
+        lock.lock()
+        let detached = _task
+        _task = nil
+        lock.unlock()
+        guard let t = detached else { return }
         sendJSON(["type": "session.close"], on: t)
         // Give the server a brief moment to emit final deltas, then close. Invalidating the
         // session releases its strong reference to us (its delegate); without it every
@@ -158,8 +167,10 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
     }
 
     private func startReceiving() {
-        guard !isReceiving, let task else { return }
-        isReceiving = true
+        lock.lock()
+        guard !_isReceiving, let task = _task else { lock.unlock(); return }
+        _isReceiving = true
+        lock.unlock()
         receiveLoop(on: task)
     }
 
@@ -180,7 +191,7 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate, AudioSink {
                 }
                 self.receiveLoop(on: task)
             case .failure(let error):
-                self.isReceiving = false
+                self.lock.lock(); self._isReceiving = false; self.lock.unlock()
                 // A failure after we closed the socket ourselves is expected, not an error.
                 guard self.task === task else { return }
                 self.onState?(.failed(error.localizedDescription))

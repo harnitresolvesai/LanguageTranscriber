@@ -63,6 +63,11 @@ final class TranscriptArchive {
         currentFile = nil
     }
 
+    /// Block until queued writes finish. Used at quit, so the last save isn't lost.
+    func flushPendingWrites() {
+        queue.sync {}
+    }
+
     /// Rewrite the current file with the full transcript. Rendering and the write both
     /// happen off the main actor; the serial queue keeps writes in order.
     func save(_ pairs: [UtterancePair]) {

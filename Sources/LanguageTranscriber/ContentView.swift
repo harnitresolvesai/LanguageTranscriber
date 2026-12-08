@@ -476,7 +476,7 @@ private struct HistoryContainerView: View {
 private struct HistoryListView: View, Equatable {
     let pairs: [UtterancePair]
     let otherLanguage: String
-    /// Changes when an existing row is updated in place (highlights arriving).
+    /// TranscriptStore's change counter.
     let revision: Int
 
     /// Whether the history scroll is parked at (or near) the bottom. Drives stick-to-bottom:
@@ -487,19 +487,12 @@ private struct HistoryListView: View, Equatable {
     private static let historyCoordSpace = "historyScroll"
     private static let historyBottomID = "history-bottom-anchor"
 
-    // Equality is driven entirely by the inputs SwiftUI passes in. @State is excluded from
-    // the synthesized/explicit comparison (it is owned by SwiftUI, not an input), so the list
-    // re-renders only when pairs or the language actually change.
-    //
-    // `pairs` is append-only and each pair is immutable once committed (its id is a fixed
-    // UUID), so count + last id uniquely identifies the list contents. This is O(1) instead
-    // of the O(n) elementwise Array compare, which runs on every ContentView.body eval
-    // (per delta + 4 Hz) and would otherwise grow with transcript length.
+    // Equality is driven by the inputs SwiftUI passes in (@State is SwiftUI's, not an
+    // input). `revision` changes on every append, in-place update and clear (see
+    // TranscriptStore), so comparing it is O(1) and can't miss a change, unlike an
+    // elementwise compare that grows with the transcript.
     static func == (lhs: HistoryListView, rhs: HistoryListView) -> Bool {
-        lhs.otherLanguage == rhs.otherLanguage
-            && lhs.revision == rhs.revision
-            && lhs.pairs.count == rhs.pairs.count
-            && lhs.pairs.last?.id == rhs.pairs.last?.id
+        lhs.otherLanguage == rhs.otherLanguage && lhs.revision == rhs.revision
     }
 
     var body: some View {
@@ -866,11 +859,11 @@ private struct DataChip: View {
     }
 }
 
-/// Chip for the source-language transcription session (fills in and bolds the spoken-language
-/// text). Green when connected and receiving text, orange when connecting,
-/// red on failure, gray when off.
+/// Chip for the source-language transcript, which rides on the English stream and fills in
+/// and bolds the spoken-language text. Green once text is arriving, orange while connecting
+/// or reconnecting, gray when off.
 private struct TranscriptionChip: View {
-    let status: String
+    let status: SourceTranscriptStatus
     let chars: Int
 
     var body: some View {
@@ -878,32 +871,29 @@ private struct TranscriptionChip: View {
             Image(systemName: symbol)
                 .foregroundStyle(tint)
                 .font(.system(size: 11))
-            Text("LID \(chars)")
+            Text("SRC \(chars)")
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.10)))
-        .help("Source-language transcript (from the English stream): \(status). Fills in and bolds the spoken-language text. \(chars) chars received.")
+        .help("Source-language transcript (from the English stream): \(status.rawValue). Fills in and bolds the spoken-language text. \(chars) chars received.")
     }
 
     private var tint: Color {
-        if status.hasPrefix("failed") { return .red }
         switch status {
-        case "connected":  return chars > 0 ? .green : .orange
-        case "connecting": return .orange
-        case "off":        return .gray
-        default:           return .secondary
+        case .connected:                 return chars > 0 ? .green : .orange
+        case .connecting, .reconnecting: return .orange
+        case .off:                       return .gray
         }
     }
 
     private var symbol: String {
-        if status.hasPrefix("failed") { return "exclamationmark.triangle.fill" }
         switch status {
-        case "connected":  return chars > 0 ? "checkmark.circle.fill" : "ellipsis.circle.fill"
-        case "connecting": return "ellipsis.circle.fill"
-        case "off":        return "minus.circle"
-        default:           return "questionmark.circle"
+        case .connected:    return chars > 0 ? "checkmark.circle.fill" : "ellipsis.circle.fill"
+        case .connecting:   return "ellipsis.circle.fill"
+        case .reconnecting: return "arrow.clockwise.circle.fill"
+        case .off:          return "minus.circle"
         }
     }
 }

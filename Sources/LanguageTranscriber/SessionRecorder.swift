@@ -28,7 +28,8 @@ final class SessionRecorder: @unchecked Sendable {
         let dir = Self.directory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        // Milliseconds, so two sessions started in the same second don't share files.
+        f.dateFormat = "yyyy-MM-dd HH-mm-ss-SSS"
         let stamp = f.string(from: start)
         let pcm = dir.appendingPathComponent("\(stamp).pcm")
         let log = dir.appendingPathComponent("\(stamp).jsonl")
@@ -39,7 +40,9 @@ final class SessionRecorder: @unchecked Sendable {
     }
 
     func writeAudio(_ pcm16: Data) {
-        queue.async { self.audio?.write(pcm16) }
+        // The throwing API: the legacy write(_:) raises an Objective-C exception on an I/O
+        // error (disk full), which would crash the app over a debug log.
+        queue.async { try? self.audio?.write(contentsOf: pcm16) }
     }
 
     /// `stream` is "en" / "other"; `kind` is "source", "target" or an event type.
@@ -49,7 +52,7 @@ final class SessionRecorder: @unchecked Sendable {
             var obj: [String: Any] = ["t": (t * 1000).rounded() / 1000, "s": stream, "k": kind]
             if let text { obj["d"] = text }
             guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-            self.events?.write(data + Data("\n".utf8))
+            try? self.events?.write(contentsOf: data + Data("\n".utf8))
         }
     }
 

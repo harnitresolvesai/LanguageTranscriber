@@ -1,5 +1,15 @@
 import Foundation
 
+/// Built-in defaults, used when neither the in-app settings nor config.json set a value.
+enum Defaults {
+    static let translationModel = "gpt-realtime-translate"
+    static let transcriptionModel = "gpt-realtime-whisper"
+    static let highlightModel = "gpt-4.1-mini"
+    static let otherLanguage = "pt"
+    static let segmentSilenceMs = 1500
+    static let sentenceFlushMs = 700
+}
+
 struct AppConfig: Codable {
     let apiKey: String
     var model: String?                  // realtime translation model. Default: "gpt-realtime-translate"
@@ -174,10 +184,10 @@ struct AppConfig: Codable {
         return paths.filter { seen.insert($0.path).inserted }
     }
 
-    var resolvedModel: String { model ?? "gpt-realtime-translate" }
-    var resolvedSegmentSilenceMs: Int { segmentSilenceMs ?? 1500 }
-    var resolvedSentenceFlushMs: Int { sentenceFlushMs ?? 700 }
-    var resolvedTranscriptionModel: String { transcriptionModel ?? "gpt-realtime-whisper" }
+    var resolvedModel: String { model ?? Defaults.translationModel }
+    var resolvedSegmentSilenceMs: Int { segmentSilenceMs ?? Defaults.segmentSilenceMs }
+    var resolvedSentenceFlushMs: Int { sentenceFlushMs ?? Defaults.sentenceFlushMs }
+    var resolvedTranscriptionModel: String { transcriptionModel ?? Defaults.transcriptionModel }
     var resolvedDetectSourceLanguage: Bool { detectSourceLanguage ?? true }
 }
 
@@ -206,7 +216,7 @@ enum SettingsStore {
     /// Chat model that picks and aligns the key words. Override with
     /// `defaults write com.harnit.LanguageTranscriber settings.highlightModel <model>`.
     static var highlightModel: String {
-        defaults.string(forKey: Key.highlightModel) ?? "gpt-4.1-mini"
+        defaults.string(forKey: Key.highlightModel) ?? Defaults.highlightModel
     }
 
     /// Last language picked in the dropdown, so the next launch starts on it.

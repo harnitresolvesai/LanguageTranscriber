@@ -92,7 +92,7 @@ A short tour of `Sources/LanguageTranscriber/`:
 |---|---|
 | `TranscriberApp.swift` | `@main` SwiftUI entry; declares the main window + Settings scene |
 | `ContentView.swift` | Two-column transcript UI, live pane, status bar, copy actions |
-| `TranscriberViewModel.swift` | State + orchestration: connects clients, runs flush timer, dedup |
+| `TranscriberViewModel.swift` | State + orchestration: connects and reconnects the two sockets, builds rows, decides the spoken language, dedup |
 | `RealtimeClient.swift` | WebSocket client for `wss://api.openai.com/v1/realtime/translations` |
 | `MicrophoneCapture.swift` | `AVAudioEngine` mic input |
 | `SystemAudioCapture.swift` | `ScreenCaptureKit` system audio (macOS 13+) |
@@ -103,6 +103,12 @@ A short tour of `Sources/LanguageTranscriber/`:
 | `SettingsView.swift` | In-app Settings window (⌘ ,) |
 | `Languages.swift` | The dropdown's language list and `displayName` lookup |
 | `Permissions.swift` | Live mic + screen-recording permission state |
+| `AudioRouter.swift` | Fans captured audio out to both sockets; auto gain for quiet input |
+| `Speaker.swift` | Row model (`UtterancePair`), spoken language, You/Them label |
+| `SpeakerActivityMeter.swift` | Compares mic vs call-audio levels to label who was talking (Both mode) |
+| `TranscriptArchive.swift` | Markdown rendering, autosave and export |
+| `WordHighlighter.swift` | Learning mode: aligns key words across the two languages and colors them |
+| `SessionRecorder.swift` | Opt-in debug capture of sent audio and server events for replay |
 
 ### Top-level files
 

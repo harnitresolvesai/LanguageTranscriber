@@ -101,6 +101,14 @@ final class WordHighlighter: @unchecked Sendable {
             .map { $0 }
     }
 
+    /// Rate limits, server errors and network failures are worth one more try; a bad
+    /// request or bad key is not.
+    static func isRetryable(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == "WordHighlighter" { return e.code == 429 || e.code >= 500 }
+        return e.domain == NSURLErrorDomain
+    }
+
     // MARK: - Rendering
 
     /// Distinct colors, in order: pair 1 is always red, pair 2 always blue, and so on.
