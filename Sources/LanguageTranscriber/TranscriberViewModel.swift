@@ -99,6 +99,9 @@ final class TranscriptStore: ObservableObject {
     /// Single ordered list of finalized utterance pairs. Each pair carries both translations
     /// of the same audio segment so the EN and OTHER columns are always row-aligned.
     @Published var pairs: [UtterancePair] = []
+    /// Bumped when an existing row changes (highlights arriving), so the equatable history
+    /// list, which otherwise compares only count + last id, knows to redraw.
+    @Published var revision = 0
 }
 
 @MainActor
@@ -281,6 +284,59 @@ final class TranscriberViewModel: ObservableObject {
     /// Markdown autosave of the transcript (see TranscriptArchive).
     let archive = TranscriptArchive()
 
+    // MARK: - Learning mode (word highlights)
+
+    /// Color matching key words in both columns. Each finished row costs one small
+    /// chat-model request while this is on.
+    @Published var highlightWords: Bool = SettingsStore.highlightWords {
+        didSet {
+            guard highlightWords != oldValue else { return }
+            SettingsStore.highlightWords = highlightWords
+            if highlightWords { backfillHighlights() }
+        }
+    }
+    private var highlighter: WordHighlighter?
+    /// Rows already requested, so a backfill never asks twice for the same row.
+    private var highlightRequested: Set<String> = []
+    /// Rows older than this many back are not backfilled when the mode is switched on.
+    private static let highlightBackfillRows = 40
+
+    private func requestHighlights(for pair: UtterancePair) {
+        guard highlightWords, let highlighter,
+              hasWords(pair.english), hasWords(pair.other),
+              pair.highlights.isEmpty,
+              highlightRequested.insert(pair.id).inserted else { return }
+        let id = pair.id
+        let languageName = Languages.find(pair.otherLanguage).displayName
+        Task { [weak self] in
+            do {
+                let words = try await highlighter.align(english: pair.english, other: pair.other,
+                                                        otherLanguageName: languageName)
+                await MainActor.run { self?.applyHighlights(words, to: id) }
+            } catch {
+                await MainActor.run {
+                    self?.highlightRequested.remove(id)
+                    self?.recorder?.log(stream: "app", kind: "highlight_error", text: "\(error)")
+                }
+                NSLog("[LanguageTranscriber] highlight failed: %{public}@", "\(error)")
+            }
+        }
+    }
+
+    private func applyHighlights(_ words: [WordPair], to id: String) {
+        guard !words.isEmpty,
+              let i = transcript.pairs.firstIndex(where: { $0.id == id }) else { return }
+        transcript.pairs[i].highlights = words
+        transcript.revision += 1
+        archive.save(transcript.pairs)
+    }
+
+    private func backfillHighlights() {
+        for pair in transcript.pairs.suffix(Self.highlightBackfillRows) {
+            requestHighlights(for: pair)
+        }
+    }
+
     private var permissionPollTimer: Timer?
 
     init() {
@@ -307,6 +363,7 @@ final class TranscriberViewModel: ObservableObject {
         switch AppConfig.load() {
         case .loaded(let cfg, let source):
             config = cfg
+            highlighter = WordHighlighter(apiKey: cfg.apiKey, model: SettingsStore.highlightModel)
             configLoaded = true
             configIssue = nil
             apiKeySource = source
@@ -479,6 +536,7 @@ final class TranscriberViewModel: ObservableObject {
         liveStartedAt = nil
         liveLastDeltaAt = nil
         archive.startNewFile()
+        highlightRequested.removeAll()
     }
 
     // MARK: - Session wiring
@@ -769,7 +827,7 @@ final class TranscriberViewModel: ObservableObject {
         // transcripts of the same utterance.
         if isDuplicateOfRecent(en: en, other: other) { return }
 
-        transcript.pairs.append(UtterancePair(
+        let pair = UtterancePair(
             id: UUID().uuidString,
             english: en,
             other: other,
@@ -778,7 +836,9 @@ final class TranscriberViewModel: ObservableObject {
             otherLanguage: sessionOtherLanguage,
             speaker: speakerLabel(firstDeltaAt: startedAt, lastDeltaAt: lastDeltaAt),
             source: source
-        ))
+        )
+        transcript.pairs.append(pair)
+        requestHighlights(for: pair)
         refreshHasPairs()
         archive.save(transcript.pairs)
         lastFlushAt = Date()

@@ -41,4 +41,13 @@ struct UtterancePair: Identifiable, Equatable {
     var speaker: SpeakerLabel?
     /// What was actually said, from the English session's input transcription.
     var source: String = ""
+    /// Learning mode: key words matched across the two columns, in display order. Pair i
+    /// gets palette color i in both cells. Filled in after the row is saved.
+    var highlights: [WordPair] = []
+}
+
+/// One key word or short phrase and its equivalent in the other column.
+struct WordPair: Equatable, Codable {
+    let english: String
+    let other: String
 }

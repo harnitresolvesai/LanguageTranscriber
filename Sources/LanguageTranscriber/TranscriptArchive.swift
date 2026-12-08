@@ -23,6 +23,10 @@ enum TranscriptMarkdown {
             }
             out += line("EN", p.english, spoken: p.originalLanguage == .english)
             out += line(p.otherLanguage.uppercased(), p.other, spoken: p.originalLanguage == .other)
+            if !p.highlights.isEmpty {
+                let words = p.highlights.map { "\($0.other) = \($0.english)" }
+                out += "- Words: \(words.joined(separator: ", "))\n"
+            }
         }
         return out
     }

@@ -138,6 +138,14 @@ struct ContentView: View {
                          help: "Shorter wait used once both sides end a sentence. Doesn't affect how fast text appears: the live pane shows every word immediately. Applies live.")
 
             Spacer()
+
+            Toggle(isOn: $vm.highlightWords) {
+                Label("Highlight words", systemImage: "character.book.closed")
+                    .font(.caption)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .help("Learning mode: color the key words of each finished row, the same color in both languages. Uses one small OpenAI request per row.")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
@@ -459,7 +467,8 @@ private struct HistoryContainerView: View {
     @ObservedObject var transcript: TranscriptStore
     let otherLanguage: String
     var body: some View {
-        HistoryListView(pairs: transcript.pairs, otherLanguage: otherLanguage)
+        HistoryListView(pairs: transcript.pairs, otherLanguage: otherLanguage,
+                        revision: transcript.revision)
             .equatable()
     }
 }
@@ -467,6 +476,8 @@ private struct HistoryContainerView: View {
 private struct HistoryListView: View, Equatable {
     let pairs: [UtterancePair]
     let otherLanguage: String
+    /// Changes when an existing row is updated in place (highlights arriving).
+    let revision: Int
 
     /// Whether the history scroll is parked at (or near) the bottom. Drives stick-to-bottom:
     /// new content auto-scrolls only while the user is already at the bottom. Local @State so
@@ -486,6 +497,7 @@ private struct HistoryListView: View, Equatable {
     // (per delta + 4 Hz) and would otherwise grow with transcript length.
     static func == (lhs: HistoryListView, rhs: HistoryListView) -> Bool {
         lhs.otherLanguage == rhs.otherLanguage
+            && lhs.revision == rhs.revision
             && lhs.pairs.count == rhs.pairs.count
             && lhs.pairs.last?.id == rhs.pairs.last?.id
     }
@@ -548,10 +560,12 @@ private struct HistoryListView: View, Equatable {
             rowCaption(pair)
             HStack(alignment: .top, spacing: 0) {
                 transcriptCell(pair.other, accent: .indigo,
-                               isOriginal: pair.originalLanguage == .other)
+                               isOriginal: pair.originalLanguage == .other,
+                               highlights: pair.highlights, side: \.other)
                 Divider()
                 transcriptCell(pair.english, accent: .blue,
-                               isOriginal: pair.originalLanguage == .english)
+                               isOriginal: pair.originalLanguage == .english,
+                               highlights: pair.highlights, side: \.english)
             }
         }
         .background(tint.map { $0.opacity(0.07) } ?? Color.clear)
@@ -608,8 +622,13 @@ private struct HistoryListView: View, Equatable {
         }
     }
 
-    private func transcriptCell(_ text: String, accent: Color, isOriginal: Bool = false) -> some View {
-        Text(text.isEmpty ? "—" : text)
+    private func transcriptCell(_ text: String, accent: Color, isOriginal: Bool = false,
+                                highlights: [WordPair] = [],
+                                side: KeyPath<WordPair, String> = \.english) -> some View {
+        let body: AttributedString = text.isEmpty
+            ? AttributedString("—")
+            : WordHighlighter.attributed(text, pairs: highlights, side: side)
+        return Text(body)
             .font(.system(size: 16, weight: isOriginal ? .semibold : .regular))
             .lineSpacing(4)
             .foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)

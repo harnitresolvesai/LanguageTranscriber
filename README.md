@@ -11,6 +11,7 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 - **Stable scrollback** — the history column is yours to read through without being yanked to the bottom every time a new line arrives; a separate live pane at the bottom shows the current utterance
 - **Per-column or per-paragraph copy** to the system clipboard
 - **Timestamps and speaker labels**: every row shows when it started, and in Both mode whether it was you (microphone) or them (call audio). Row color means only the speaker (orange = you, teal = them); the language that was actually spoken is in bold
+- **Learning mode (Highlight words)**: a switch in the settings strip. Each finished row's key words are colored the same in both columns (pair 1 red, pair 2 blue, and so on), so you can match "llaves" to "keys". The pairs come from one small chat request per row (`gpt-4.1-mini` by default; override with `defaults write com.harnit.LanguageTranscriber settings.highlightModel <model>`), arrive about a second after the row, and are listed under each row in the saved Markdown
 - **Autosave + Markdown export**: the transcript is rewritten to `~/Library/Application Support/LanguageTranscriber/Transcripts/` after every row, so quitting or a crash doesn't lose a call; export a copy anywhere from the share button
 - **API key stored in the macOS Keychain** (no plain-text disk storage by default)
 - **Live diagnostics** — permission badges, bytes uploaded, deltas received, last-frame age — all in the status bar

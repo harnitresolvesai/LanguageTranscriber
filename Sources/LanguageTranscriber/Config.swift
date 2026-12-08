@@ -193,6 +193,20 @@ enum SettingsStore {
         static let detectSourceLanguage = "settings.detectSourceLanguage"
         static let transcriptionModel = "settings.transcriptionModel"
         static let otherLanguage      = "settings.otherLanguage"
+        static let highlightWords     = "settings.highlightWords"
+        static let highlightModel     = "settings.highlightModel"
+    }
+
+    /// Learning mode: color matching key words in both columns.
+    static var highlightWords: Bool {
+        get { defaults.bool(forKey: Key.highlightWords) }
+        set { defaults.set(newValue, forKey: Key.highlightWords) }
+    }
+
+    /// Chat model that picks and aligns the key words. Override with
+    /// `defaults write com.harnit.LanguageTranscriber settings.highlightModel <model>`.
+    static var highlightModel: String {
+        defaults.string(forKey: Key.highlightModel) ?? "gpt-4.1-mini"
     }
 
     /// Last language picked in the dropdown, so the next launch starts on it.
