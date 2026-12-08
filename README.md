@@ -162,7 +162,7 @@ git tag v1.1.0
 git push origin v1.1.0
 ```
 
-Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which on a `macos-14` runner:
+Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which on a `macos-15` runner:
 
 1. Builds the `.app` (`./build.sh release`)
 2. Packages it (`./package.sh --dmg`) into a `.zip` and a `.dmg`
