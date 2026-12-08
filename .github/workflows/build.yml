@@ -28,6 +28,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-swiftpm-
 
+      - name: Unit tests
+        run: swift test
+
       - name: Build .app
         run: ./build.sh release
 

@@ -20,7 +20,7 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 ## Requirements
 
 - macOS 13 (Ventura) or later
-- Xcode command-line tools (`swift --version` should work)
+- Xcode command-line tools (`swift --version` should work); full Xcode to run the unit tests (XCTest)
 - An OpenAI API key with access to `gpt-realtime-translate`
 
 ## Build
@@ -29,6 +29,14 @@ Built on OpenAI's [Realtime Translation API](https://developers.openai.com/api/d
 ./build.sh
 # → build/LanguageTranscriber.app
 ```
+
+Run the unit tests with:
+
+```bash
+swift test
+```
+
+They cover the pure logic: row splitting, the spoken-language decision, cell fill, dedup, language-switch labels, word matching for learning mode, Markdown output, auto gain, and the transcript store. No API key or network needed.
 
 The script builds the Swift package, wraps the executable into a `.app` bundle with the right `Info.plist` + entitlements + icon, and code-signs it.
 
@@ -107,6 +115,7 @@ A short tour of `Sources/LanguageTranscriber/`:
 | `Speaker.swift` | Row model (`UtterancePair`), spoken language, You/Them label |
 | `SpeakerActivityMeter.swift` | Compares mic vs call-audio levels to label who was talking (Both mode) |
 | `TranscriptArchive.swift` | Markdown rendering, autosave and export |
+| `TextRules.swift` | Pure text rules for each row: source split, spoken language, cell fill, script filter, dedup, language-switch labels (unit-tested) |
 | `WordHighlighter.swift` | Learning mode: aligns key words across the two languages and colors them |
 | `SessionRecorder.swift` | Opt-in debug capture of sent audio and server events for replay |
 
@@ -116,6 +125,7 @@ A short tour of `Sources/LanguageTranscriber/`:
 .
 ├── Package.swift                # SwiftPM manifest
 ├── Sources/LanguageTranscriber/ # Swift sources (see above)
+├── Tests/LanguageTranscriberTests/ # unit tests (`swift test`)
 ├── Resources/
 │   ├── Info.plist               # bundle metadata + permission strings
 │   ├── LanguageTranscriber.entitlements
@@ -173,7 +183,7 @@ git push origin v1.1.0
 
 ### Continuous integration
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) builds the `.app` on every push to `main` and every PR, sanity-checks the signed binary, and uploads it as a run artifact — so reviewers can grab a working build without compiling locally.
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs the unit tests and builds the `.app` on every push to `main` and every PR, sanity-checks the signed binary, and uploads it as a run artifact — so reviewers can grab a working build without compiling locally.
 
 ## Contributing
 

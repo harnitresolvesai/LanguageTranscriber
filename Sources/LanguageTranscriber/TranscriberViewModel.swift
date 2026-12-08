@@ -257,7 +257,6 @@ final class TranscriberViewModel: ObservableObject {
     /// it trails speech by ~0.3-0.5 s, ahead of the translations (~1.5-2 s). The timestamps
     /// let `flushLive` hand the next utterance's opening words, which can arrive before this
     /// row is saved, to the next row.
-    private struct SourceChunk { let at: Date; let text: String }
     private var liveSource: [SourceChunk] = []
     private var liveTranscription: String { liveSource.map(\.text).joined() }
     /// Raw translation text for the current row, as received. What the live pane shows
@@ -293,7 +292,6 @@ final class TranscriberViewModel: ObservableObject {
     /// started before the switch (or within the grace window after it) is still in the old
     /// language and keeps the old label.
     private var languageSwitch: (from: String, at: Date)?
-    private static let languageSwitchGraceSec = 2.0
     /// Source-transcript settings, fixed at Start so a reconnect mid-session uses the same
     /// ones even if Settings changed.
     private var sessionTranscribe = true
@@ -873,14 +871,7 @@ final class TranscriberViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
     }
 
-    /// True when the trimmed text ends on a sentence terminator. Covers Latin (. ! ? …),
-    /// CJK (。！？), and Devanagari (।) so it works across the supported languages.
-    private func endsSentence(_ text: String) -> Bool {
-        guard let last = text.trimmingCharacters(in: .whitespacesAndNewlines).last else {
-            return false
-        }
-        return ".!?…。！？।".contains(last)
-    }
+    private func endsSentence(_ t: String) -> Bool { TextRules.endsSentence(t) }
 
     /// Source text that arrives later than this before the row's last translation delta
     /// belongs to the next utterance. The row's own source trails its speech by ~0.4 s, while
@@ -920,13 +911,10 @@ final class TranscriberViewModel: ObservableObject {
         // transcripts of the same utterance.
         if isDuplicateOfRecent(en: en, other: other) { return }
 
-        let rowLanguage: String
-        if let sw = languageSwitch, startedAt < sw.at.addingTimeInterval(Self.languageSwitchGraceSec) {
-            rowLanguage = sw.from
-        } else {
-            rowLanguage = sessionOtherLanguage
-            languageSwitch = nil
-        }
+        let (rowLanguage, switchDone) = TextRules.rowLanguage(startedAt: startedAt,
+                                                              current: sessionOtherLanguage,
+                                                              lastSwitch: languageSwitch)
+        if switchDone { languageSwitch = nil }
         let pair = UtterancePair(
             id: UUID().uuidString,
             english: en,
@@ -946,29 +934,11 @@ final class TranscriberViewModel: ObservableObject {
                       text: "[\(original.rawValue)] EN=\(en) | OTHER=\(other) | SRC=\(source)")
     }
 
-    /// Split the live source into this row's text and the chunks that belong to the next
-    /// row (arrived after `cutoff`). Punctuation that opens the carried text (". How are")
-    /// closes this row's sentence, so it stays here.
     private func splitSource(cutoff: Date?) -> (own: String, carry: [SourceChunk]) {
-        guard let cutoff, let i = liveSource.firstIndex(where: { $0.at > cutoff }) else {
-            return (liveTranscription, [])
-        }
-        var own = liveSource[..<i].map(\.text).joined()
-        var carry = Array(liveSource[i...])
-        let head = carry[0].text
-        let lead = head.prefix { $0.isPunctuation || $0.isWhitespace }
-        own += lead
-        carry[0] = SourceChunk(at: carry[0].at, text: String(head.dropFirst(lead.count)))
-        if !carry.contains(where: { hasWords($0.text) }) { return (own + carry.map(\.text).joined(), []) }
-        return (own, carry)
+        TextRules.splitSource(liveSource, cutoff: cutoff)
     }
 
-    /// Trim whitespace plus the stray terminator the transcript sometimes opens a row with
-    /// (". How are you"). Opening ¿ / ¡ are part of the sentence and stay.
-    private func trimSource(_ text: String) -> String {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(t.drop { ".,;:!?…".contains($0) || $0.isWhitespace })
-    }
+    private func trimSource(_ t: String) -> String { TextRules.trimSource(t) }
 
     private func resetLiveRow(keepingSource carry: [SourceChunk] = []) {
         liveEnglishOut = ""
@@ -995,61 +965,19 @@ final class TranscriberViewModel: ObservableObject {
 
     private func cells(englishOut: String, otherOut: String, source: String,
                        original: OriginalLanguage) -> (english: String, other: String) {
-        switch original {
-        case .english: return (spokenText(passthrough: englishOut, source: source), otherOut)
-        case .other:   return (englishOut, spokenText(passthrough: otherOut, source: source))
-        case .unknown: return (englishOut, otherOut)
-        }
+        TextRules.cells(englishOut: englishOut, otherOut: otherOut, source: source, original: original)
     }
 
-    /// Which language was spoken in this row.
-    ///
-    /// The source transcript decides when it's long enough to classify: it comes from the
-    /// same socket as the translations, so it matches the row. Without it, fall back to which
-    /// stream did the translating: the stream for the spoken language returns nothing or an
-    /// echo, the other a full translation, so the clearly longer side is usually the
-    /// translation. That guess fails when one stream echoes and the other stays silent
-    /// (both sides then look like "one side has text"), which is why it's only the fallback.
     private func resolveOriginal(englishOut: String, otherOut: String, source: String) -> OriginalLanguage {
-        let s = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fromSource = classifySourceLanguage(s)
-        if fromSource != .unknown { return fromSource }
-        let enLen = Double(letterCount(englishOut))
-        // Scale scripts that pack more meaning per character, so a full translation in
-        // either direction comes out about the same length.
-        let otherLen = Double(letterCount(otherOut)) * scriptDensity(sessionOtherLanguage)
-        let skew = 2.5
-        let minLen = 8.0
-        if enLen >= minLen, enLen >= skew * otherLen { return .other }
-        if otherLen >= minLen, otherLen >= skew * enLen { return .english }
-        return .unknown
+        TextRules.resolveOriginal(englishOut: englishOut, otherOut: otherOut, source: source,
+                                  otherLanguage: sessionOtherLanguage)
     }
 
-    private func scriptDensity(_ code: String) -> Double {
-        switch baseLanguage(code) {
-        case "zh", "ja": return 3.0
-        case "ko":       return 2.0
-        default:         return 1.0
-        }
-    }
 
-    private func letterCount(_ text: String) -> Int {
-        text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count
-    }
+    private func letterCount(_ t: String) -> Int { TextRules.letterCount(t) }
 
-    private func hasWords(_ text: String) -> Bool {
-        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
-    }
+    private func hasWords(_ t: String) -> Bool { TextRules.hasWords(t) }
 
-    private func spokenText(passthrough: String, source: String) -> String {
-        let p = passthrough.trimmingCharacters(in: .whitespacesAndNewlines)
-        let s = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return p }
-        // Characters, not words, so it also works for scripts without spaces (zh, ja, th).
-        let pLen = p.filter { !$0.isWhitespace }.count
-        let sLen = s.filter { !$0.isWhitespace }.count
-        return Double(pLen) < 0.6 * Double(sLen) ? s : p
-    }
 
     /// Recompute what the live pane shows from the raw buffers and the transcript.
     private func updateLiveDisplay() {
@@ -1100,34 +1028,10 @@ final class TranscriberViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.transcriptionResetQuietSec, execute: work)
     }
 
-    /// Right after a reset the transcription sometimes renders noise as a word in an
-    /// unrelated script (Thai, Korean during an English/Spanish call). Keep deltas whose
-    /// letters are Latin (English) or in the selected language's script.
-    private func isPlausibleSource(_ text: String) -> Bool {
-        let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
-        guard !letters.isEmpty else { return true }
-        let allowed = Self.scriptRanges(for: baseLanguage(sessionOtherLanguage))
-        return letters.contains { s in
-            s.value < 0x0250 || allowed.contains { $0.contains(s.value) }
-        }
+    private func isPlausibleSource(_ t: String) -> Bool {
+        TextRules.isPlausibleSource(t, otherLanguage: sessionOtherLanguage)
     }
 
-    /// Unicode blocks for the non-Latin scripts the dropdown offers.
-    private static func scriptRanges(for code: String) -> [ClosedRange<UInt32>] {
-        switch code {
-        case "ru", "uk": return [0x0400...0x04FF]
-        case "el":       return [0x0370...0x03FF, 0x1F00...0x1FFF]
-        case "he":       return [0x0590...0x05FF]
-        case "ar":       return [0x0600...0x06FF, 0x0750...0x077F]
-        case "hi":       return [0x0900...0x097F]
-        case "th":       return [0x0E00...0x0E7F]
-        case "ko":       return [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF]
-        case "ja":       return [0x3040...0x30FF, 0x4E00...0x9FFF, 0x3400...0x4DBF]
-        case "zh":       return [0x4E00...0x9FFF, 0x3400...0x4DBF, 0x3000...0x303F]
-        case "vi":       return [0x1E00...0x1EFF]
-        default:         return []
-        }
-    }
 
     /// "You" / "Them" for a row, from mic vs. system-audio activity. Only in Both mode.
     /// Translated text trails the speech that produced it: the first words show up about
@@ -1151,25 +1055,11 @@ final class TranscriberViewModel: ObservableObject {
         TranscriptMarkdown.suggestedFileName(for: transcript.pairs)
     }
 
-    /// Detect the dominant language of the source-language transcript via Apple's
-    /// `NLLanguageRecognizer`. Map English → `.english`, the picked other language → `.other`,
-    /// anything else (including empty/too-short transcripts) → `.unknown`.
-    private func classifySourceLanguage(_ text: String) -> OriginalLanguage {
-        guard text.count >= 5, let (code, p) = detectLanguage(text), p >= 0.6 else { return .unknown }
-        if code == "en" { return .english }
-        if code == baseLanguage(sessionOtherLanguage) { return .other }
-        return .unknown
+    private func classifySourceLanguage(_ t: String) -> OriginalLanguage {
+        TextRules.classifySourceLanguage(t, otherLanguage: sessionOtherLanguage)
     }
 
-    /// Dominant language of `text` as a base ISO 639-1 code, with its probability.
-    /// NLLanguage codes can carry a script suffix (Chinese comes back as "zh-Hans"), so only
-    /// the base language is returned.
-    private func detectLanguage(_ text: String) -> (code: String, confidence: Double)? {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        guard let (lang, p) = recognizer.languageHypotheses(withMaximum: 1).first else { return nil }
-        return (baseLanguage(lang.rawValue), p)
-    }
+    private func detectLanguage(_ t: String) -> (code: String, confidence: Double)? { TextRules.detectLanguage(t) }
 
     // MARK: - Language mismatch / switching
     //
@@ -1233,43 +1123,13 @@ final class TranscriberViewModel: ObservableObject {
         setStatus("Switched to \(Languages.find(code).displayName)", isError: false)
     }
 
-    private func baseLanguage(_ code: String) -> String {
-        String(code.split(separator: "-").first ?? Substring(code)).lowercased()
-    }
+    private func baseLanguage(_ c: String) -> String { TextRules.baseLanguage(c) }
 
     private func isDuplicateOfRecent(en: String, other: String) -> Bool {
-        guard let lastFlushAt, Date().timeIntervalSince(lastFlushAt) < 6.0 else { return false }
-        // Only dedup substantial utterances. Short ones ("Yes.", "Okay", "Right") are
-        // legitimately repeated in real conversation, and with sentence-aware flushing
-        // producing shorter paragraphs, deduping them would silently eat real speech.
-        // Echo bleed (the case this guards against) is almost always full sentences.
-        let enWords = normalizeForCompare(en).count
-        let otherWords = normalizeForCompare(other).count
-        guard enWords >= 4 || otherWords >= 4 else { return false }
-        for p in transcript.pairs.suffix(3) {
-            if enWords >= 4 && jaccardSimilarity(en, p.english) >= 0.82 { return true }
-            if otherWords >= 4 && jaccardSimilarity(other, p.other) >= 0.82 { return true }
-        }
-        return false
+        TextRules.isDuplicate(en: en, other: other, recent: transcript.pairs, lastFlushAt: lastFlushAt)
     }
 
-    private func jaccardSimilarity(_ a: String, _ b: String) -> Double {
-        let setA = normalizeForCompare(a)
-        let setB = normalizeForCompare(b)
-        guard !setA.isEmpty, !setB.isEmpty else { return 0 }
-        let intersection = setA.intersection(setB).count
-        let union = setA.union(setB).count
-        return Double(intersection) / Double(union)
-    }
 
-    private func normalizeForCompare(_ text: String) -> Set<String> {
-        let lower = text.lowercased()
-        let scalars = lower.unicodeScalars.filter {
-            CharacterSet.alphanumerics.contains($0) || $0 == " "
-        }
-        let cleaned = String(String.UnicodeScalarView(scalars))
-        return Set(cleaned.split(separator: " ", omittingEmptySubsequences: true).map(String.init))
-    }
 
     // MARK: - Diagnostics coalescing
 

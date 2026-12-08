@@ -11,6 +11,11 @@ let package = Package(
         .executableTarget(
             name: "LanguageTranscriber",
             path: "Sources/LanguageTranscriber"
+        ),
+        .testTarget(
+            name: "LanguageTranscriberTests",
+            dependencies: ["LanguageTranscriber"],
+            path: "Tests/LanguageTranscriberTests"
         )
     ]
 )

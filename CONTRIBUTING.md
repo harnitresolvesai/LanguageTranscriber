@@ -22,8 +22,9 @@ Stop the running app fully before relaunching — macOS keeps the old binary in 
 - Swift 5.9+, SwiftUI on macOS 13+
 - Match the existing file structure under `Sources/LanguageTranscriber/`
 - Keep `TranscriberViewModel.swift` as the single orchestrator; capture/playback/transport pieces stay in their own files
+- Pure text rules (row splitting, spoken-language decision, cell fill, dedup, language-switch labels) live in `TextRules.swift` with no state, so they can be unit-tested; put new rules of that kind there, with a test
 - Don't add comments that just restate the code — only explain *why* when the why isn't obvious
-- No mocks for the OpenAI API — there's no test harness yet; integration is by running the app
+- No mocks for the OpenAI API. Unit tests cover the pure logic; anything that talks to the API is checked by running the app (or by replaying a debug recording, see `SessionRecorder.swift`)
 
 ## Things that touch macOS permissions
 
@@ -39,14 +40,16 @@ If you change `RealtimeClient.swift`:
 
 - The translation endpoint is `wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate`
 - The session is configured via `session.update` with `session.audio.output.language` — that's the only required field
-- The endpoint does **not** emit source-language `input_transcript` deltas; only `output_transcript.delta` (target language) and `output_audio.delta` (which we ignore)
-- The `Events:` row in the footer dumps every event type the server actually sends with counts — handy for debugging new API revisions
+- Source-language transcript deltas only arrive when `session.audio.input.transcription.model` is set; the English socket sets it (`inputTranscriptionModel`). Only `model` is accepted there: language, prompt and delay are rejected
+- The transcription locks onto the first language it hears; the view model turns it off and on during pauses (`resetInputTranscription`) to clear that
+- `output_audio.delta` (translated speech) is ignored and skipped before JSON parsing
+- To see every event the server sends, turn on the debug recorder (`defaults write com.harnit.LanguageTranscriber debug.recordSessions -bool true`); each session's events go to `~/Library/Logs/LanguageTranscriber/*.jsonl`
 
 ## Submitting
 
 - Open an issue first for anything non-trivial (new audio backend, new transport, model swap, packaging change) — saves round-trips on direction
 - For small fixes, just open the PR
-- Tests would be welcome — none exist yet, so there's no test framework to break
+- Run `swift test` before opening a PR; CI runs it too
 - If you add a dependency, justify it in the PR description (footprint, license, maintenance status)
 
 ## Reporting bugs
